@@ -91,17 +91,18 @@ static bool matches(std::string name) {
 }
 
 static void startAdvertising() {
+  // Layout copied from the real module: service UUID and manufacturer data in the
+  // primary packet, the name (with its trailing CR) in the scan response.
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   NimBLEAdvertisementData ad;
   ad.setFlags(0x06);
   ad.setCompleteServices(NimBLEUUID(SVC_UUID));
-  ad.setName(realName);
+  if (!realMfg.empty()) ad.setManufacturerData(realMfg);
   adv->setAdvertisementData(ad);
-  if (!realMfg.empty()) {
-    NimBLEAdvertisementData sr;
-    sr.setManufacturerData(realMfg);
-    adv->setScanResponseData(sr);
-  }
+  NimBLEAdvertisementData sr;
+  sr.setName(realName);
+  adv->setScanResponseData(sr);
+  adv->setScanResponse(true);
   adv->start();
   Serial.printf("ADVERTISING clone '%s'. Open the official app now.\n", clean(realName).c_str());
 }
@@ -129,6 +130,12 @@ static bool connectReal() {
       real->disconnect();
       continue;
     }
+    // Raw advertisement of the real module, so the clone can be made to match byte for byte.
+    Serial.printf("REAL ADV addr=%s addrType=%d advType=%d rssi=%d payload(%u): ",
+                  d.getAddress().toString().c_str(), (int)d.getAddress().getType(),
+                  (int)d.getAdvType(), (int)d.getRSSI(), (unsigned)d.getPayloadLength());
+    printHex(d.getPayload(), d.getPayloadLength(), 62);
+    Serial.println();
     realName = d.getName();
     realMfg = d.haveManufacturerData() ? d.getManufacturerData() : std::string();
     Serial.printf("CONNECTED to module '%s' %s\n", clean(realName).c_str(), d.getAddress().toString().c_str());
@@ -185,6 +192,31 @@ void setup() {
 }
 
 void loop() {
+#ifdef CLONE_ONLY
+  // Advertisement test with no module present: nothing is forwarded anywhere.
+  // Name and manufacturer data are the values recorded in docs/HANDOFF.md.
+  static bool started = false;
+  if (!started) {
+    started = true;
+    realName = std::string("GC2RB48300087\r");
+    const uint8_t mfg[] = {0xFF, 0xFF, 0x10, 0x55, 0x44, 0x36, 0x40, 0x49};
+    realMfg = std::string((const char *)mfg, sizeof(mfg));
+    startAdvertising();
+  }
+  static uint32_t lastLog = 0;
+  Msg mo;
+  while (xQueueReceive(q, &mo, pdMS_TO_TICKS(50)) == pdTRUE) {
+    Serial.printf("[%10lu] %s ffe%d len=%u: ", millis(), mo.dir == 0 ? "APP>(nothing)" : "APP reads", mo.idx, (unsigned)mo.len);
+    printHex(mo.data, mo.len);
+    Serial.println();
+  }
+  if (millis() - lastLog > 5000) {
+    lastLog = millis();
+    Serial.printf("clone-only: advertising=%d phone=%d\n", (int)NimBLEDevice::getAdvertising()->isAdvertising(), (int)phoneUp);
+  }
+  if (!phoneUp && !NimBLEDevice::getAdvertising()->isAdvertising()) startAdvertising();
+  return;
+#endif
   if (!realUp) {
     if (real && real->isConnected()) real->disconnect();
     if (phoneUp) server->disconnect(0);

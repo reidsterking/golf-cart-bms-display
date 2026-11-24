@@ -53,3 +53,10 @@ Still open:
 2. If the app can never be made to accept the clone, pursue a capture (iPhone trace or the Android route).
 3. Once requests and replies are known, write `decode()` in src/ble_source.cpp (it must fill both batteries, their own serial numbers, volts, amps, SOC, temperature, remaining Ah), replace the placeholder thresholds in src/alerts.cpp with real limits, and confirm on the display.
 4. Never present simulated numbers as real.
+
+## Findings from the first Mac session (module was out of range)
+- The board port is now /dev/cu.usbserial-10 (was -110).
+- A shell started by Claude Code cannot use Bluetooth (macOS kills it with a privacy error). Run scans through Terminal.app instead, e.g. `open -a Terminal <script.command>` with output redirected to a file. `python3 -I` ignores user-site packages, so run mac_scan.py without `-I`.
+- `pio run -e proxy-clone -t upload` advertises the clone with no module present (forwards nothing). The Mac scan sees it: name `GC2RB48300087\r`, service FFE0, manufacturer data FFFF:105544364049. So the clone is visible to a scanner.
+- Epoch Pro (Motive power module screen) still lists "No related device" with the clone advertising, even when frontmost and after relaunch. The board saw no connection attempt. Cause unknown. Untested ideas: name without the trailing CR, a different address type, advertising type or interval. The old clone layout (name in the primary packet, manufacturer data in the scan response) was the reverse of the real module; it is now matched to the real layout, which did not change the result.
+- The relay now prints `REAL ADV ...` with the real module's raw payload, address type and advertising type when it connects. Use that to match the clone byte for byte once the module is in range.
