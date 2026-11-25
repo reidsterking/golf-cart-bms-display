@@ -47,6 +47,14 @@ void sim_scenario(Snapshot &s, int id) {
       s.linked = false;
       s.module[0] = 0;
       break;
+    case 6:  // charging, one third full
+      fill(s.b[0], SN1, 34, -7.5f, 22);
+      fill(s.b[1], SN2, 35, -7.4f, 22);
+      break;
+    case 7:  // parked and idle
+      fill(s.b[0], SN1, 62, 0.1f, 23);
+      fill(s.b[1], SN2, 63, 0.2f, 23);
+      break;
   }
 }
 

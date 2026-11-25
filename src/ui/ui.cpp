@@ -14,26 +14,44 @@ const uint32_t ACCENT = 0x2DD4BF, GOOD = 0x34D399, WARN = 0xFBBF24, CRIT = 0xF87
 const uint32_t TINT_CRIT = 0x3A1A1D, TINT_WARN = 0x33290F, TINT_INFO = 0x0F2F33;
 
 const int W = 320, H = 240;
-const int BAR_H = 28, TAB_H = 30, PAGE_Y = BAR_H, PAGE_H = H - BAR_H - TAB_H;
+const int BAR_H = 28, DOT_H = 24, PAGE_Y = BAR_H, PAGE_H = H - BAR_H - DOT_H;
 const int HIST = 150;
 const int MAX_ALERT_ROWS = 6;
 const int MAX_IDS = 16;
+const int NPAGES = 3;
+
+// Charging detection runs on the 2 s update rate: 3 updates in to switch to the
+// charging screen, 8 updates out to leave it.
+const float CHARGE_IN_A = 2.0f, CHARGE_OUT_A = 0.7f;
+const int CHARGE_IN_N = 3, CHARGE_OUT_N = 8;
+const float EMA_ALPHA = 0.15f;       // smooths power for the time estimates (about 13 s)
+const float MIN_ESTIMATE_W = 250.0f;  // below this the estimate would be meaningless
 
 const lv_font_t *F_XS = &lv_font_montserrat_12;
 const lv_font_t *F_SM = &lv_font_montserrat_14;
 const lv_font_t *F_MD = &lv_font_montserrat_16;
 const lv_font_t *F_LG = &lv_font_montserrat_20;
 const lv_font_t *F_XL = &lv_font_montserrat_28;
+const lv_font_t *F_HUGE = &lv_font_montserrat_48;
 
 inline lv_color_t C(uint32_t h) { return lv_color_hex(h); }
 
-struct Card {
-  lv_obj_t *title, *dot, *arc, *soc, *volts, *amps, *temp;
-};
-Card cards[2];
-lv_obj_t *pages[3], *tabLabel[3], *tabLine[3];
-lv_obj_t *titleLbl, *bleIcon, *bleTail, *chip, *chipLabel;
-lv_obj_t *sysCaption, *sysAmps, *sysPower, *sysEnergy;
+// Glance screen (also called page 0 when not charging)
+struct Glance {
+  lv_obj_t *root, *soc, *pct, *est;
+  lv_obj_t *barTitle[2], *barPct[2], *bar[2];
+  lv_obj_t *kw, *amps, *volts, *temp;
+} gl;
+
+// Charging screen (page 0 while charging)
+struct Charging {
+  lv_obj_t *root, *amps, *unit, *fullIn, *fullCap;
+  lv_obj_t *barTitle[2], *barPct[2], *bar[2];
+  lv_obj_t *onCharger, *volts, *kw;
+} ch;
+
+lv_obj_t *pages[NPAGES], *pageDot[NPAGES];
+lv_obj_t *titleLbl, *bleIcon, *bleText, *chip, *chipLabel;
 lv_obj_t *chart, *pwrBig, *pwrSub;
 lv_chart_series_t *series;
 lv_obj_t *alertRow[MAX_ALERT_ROWS], *alertStripe[MAX_ALERT_ROWS], *alertText[MAX_ALERT_ROWS];
@@ -42,6 +60,13 @@ int16_t hist[HIST];
 int histCount = 0;
 int currentPage = 0;
 
+// Charging state and smoothed power (positive = discharging)
+bool chargingMode = false;
+int chgCount = 0, idleCount = 0;
+uint32_t chargeStartTick = 0;
+float emaW = 0;
+bool emaInit = false;
+
 // Alert state
 struct Shown {
   uint8_t id;
@@ -49,6 +74,7 @@ struct Shown {
 };
 Shown shown[MAX_ALERT_ROWS];
 int shownCount = 0;
+int prevAlertCount = 0;
 int8_t prevSev[MAX_IDS];  // severity last seen per alert id, -1 = not active
 int8_t ackSev[MAX_IDS];   // severity the user silenced, -1 = not silenced
 bool flashOn = false;
@@ -66,6 +92,7 @@ lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, uint32_t bg, int radius) 
   lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
   lv_obj_set_style_bg_color(o, C(bg), 0);
   lv_obj_set_style_radius(o, radius, 0);
+  lv_obj_add_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
   return o;
 }
 
@@ -78,12 +105,45 @@ lv_obj_t *lbl(lv_obj_t *p, int x, int y, const lv_font_t *f, uint32_t col, const
   return l;
 }
 
+// A label of fixed width whose text is centered or right aligned inside it.
+lv_obj_t *lblBox(lv_obj_t *p, int x, int y, int w, lv_text_align_t al, const lv_font_t *f, uint32_t col, const char *t) {
+  lv_obj_t *l = lbl(p, x, y, f, col, t);
+  lv_obj_set_width(l, w);
+  lv_obj_set_style_text_align(l, al, 0);
+  return l;
+}
+
 void setColor(lv_obj_t *l, uint32_t col) { lv_obj_set_style_text_color(l, C(col), 0); }
+
+lv_obj_t *makeBar(lv_obj_t *p, int x, int y, int w) {
+  lv_obj_t *b = lv_bar_create(p);
+  lv_obj_set_pos(b, x, y);
+  lv_obj_set_size(b, w, 10);
+  lv_bar_set_range(b, 0, 100);
+  lv_bar_set_value(b, 0, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(b, C(LINE), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_radius(b, 5, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(b, C(GOOD), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(b, 5, LV_PART_INDICATOR);
+  lv_obj_add_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  return b;
+}
 
 uint32_t socColor(float soc) { return soc < 20 ? CRIT : (soc < 40 ? WARN : GOOD); }
 uint32_t tempColor(float c) { return c > 55 ? CRIT : (c > 45 ? WARN : TXT); }
 
 bool unacked(int row) { return shown[row].sev > ackSev[shown[row].id]; }
+
+// "2 h 10 m", "45 min". Returns false when the value is not worth showing.
+bool fmtDuration(float hours, char *out, size_t n) {
+  if (!(hours >= 0) || hours > 48) return false;
+  int mins = (int)lroundf(hours * 60.0f);
+  if (mins < 60) snprintf(out, n, "%d min", mins < 1 ? 1 : mins);
+  else snprintf(out, n, "%d h %02d m", mins / 60, mins % 60);
+  return true;
+}
 
 // Drives everything that flashes or depends on acknowledgement state.
 void applyFlash() {
@@ -112,27 +172,57 @@ void applyFlash() {
   } else if (demoMode) {
     lv_label_set_text(titleLbl, "DEMO DATA");
     setColor(titleLbl, WARN);
+  } else if (chargingMode) {
+    lv_label_set_text(titleLbl, "CHARGING");
+    setColor(titleLbl, CHG);
   } else {
     lv_label_set_text(titleLbl, "EPOCH 48V");
     setColor(titleLbl, MUTED);
   }
 
-  // Tab labels. The alerts tab blinks when there are unacknowledged alerts elsewhere.
-  for (int i = 0; i < 3; i++) setColor(tabLabel[i], i == currentPage ? TXT : MUTED);
-  if (anyUnacked && currentPage != PAGE_ALERTS) setColor(tabLabel[PAGE_ALERTS], flashOn ? sevColor(worstUnacked) : TXT);
+  // Page dots. The alerts dot blinks when there are unacknowledged alerts on another page.
+  for (int i = 0; i < NPAGES; i++) {
+    uint32_t col = i == currentPage ? ACCENT : LINE;
+    if (i == PAGE_ALERTS && anyUnacked && currentPage != PAGE_ALERTS) col = flashOn ? sevColor(worstUnacked) : TXT;
+    lv_obj_set_style_bg_color(pageDot[i], C(col), 0);
+  }
 }
 
 void showPage(int p) {
   currentPage = p;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < NPAGES; i++) {
     if (i == p) lv_obj_clear_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_opa(tabLine[i], i == p ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
   }
   applyFlash();
 }
 
-void onTab(lv_event_t *e) { showPage((int)(intptr_t)lv_event_get_user_data(e)); }
+void showMode() {
+  if (chargingMode) {
+    lv_obj_add_flag(gl.root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(ch.root, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_clear_flag(gl.root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ch.root, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+void stepPage(int d) { showPage((currentPage + d + NPAGES) % NPAGES); }
+
+void onDots(lv_event_t *) {
+  lv_indev_t *in = lv_indev_get_act();
+  if (!in) return;
+  lv_point_t p;
+  lv_indev_get_point(in, &p);
+  stepPage(p.x < W / 2 ? -1 : 1);
+}
+void onGesture(lv_event_t *) {
+  lv_indev_t *in = lv_indev_get_act();
+  if (!in) return;
+  lv_dir_t d = lv_indev_get_gesture_dir(in);
+  if (d == LV_DIR_LEFT) stepPage(1);
+  else if (d == LV_DIR_RIGHT) stepPage(-1);
+}
 void onAlertTap(lv_event_t *e) { ui_ack_row((int)(intptr_t)lv_event_get_user_data(e)); }
 void onFlashTimer(lv_timer_t *) {
   flashOn = !flashOn;
@@ -144,52 +234,74 @@ void buildStatusBar(lv_obj_t *scr) {
   chip = box(scr, 120, 4, 100, 20, CARD, 10);
   chipLabel = lbl(chip, 0, 0, F_XS, GOOD, "ALL CLEAR");
   lv_obj_center(chipLabel);
-  bleIcon = lbl(scr, 236, 6, F_SM, MUTED, LV_SYMBOL_BLUETOOTH);
-  bleTail = lbl(scr, 256, 8, F_XS, MUTED, "");
+  bleIcon = lbl(scr, 232, 6, F_SM, MUTED, LV_SYMBOL_BLUETOOTH);
+  bleText = lbl(scr, 250, 8, F_XS, MUTED, "NO LINK");
 }
 
-void buildCard(lv_obj_t *page, int i) {
-  Card &c = cards[i];
-  int x = 6 + i * 157;
-  lv_obj_t *card = box(page, x, 4, 151, 112, CARD, 10);
+// Shared by both screens: a labeled slim bar for one battery.
+void buildBar(lv_obj_t *page, int i, int y, lv_obj_t **title, lv_obj_t **pct, lv_obj_t **bar) {
   char t[24];
-  snprintf(t, sizeof t, "BATTERY %d", i + 1);
-  c.title = lbl(card, 10, 6, F_XS, MUTED, t);
-  c.dot = box(card, 133, 9, 8, 8, MUTED, 4);
-
-  c.arc = lv_arc_create(card);
-  lv_obj_set_size(c.arc, 78, 78);
-  lv_obj_set_pos(c.arc, 6, 26);
-  lv_arc_set_rotation(c.arc, 135);
-  lv_arc_set_bg_angles(c.arc, 0, 270);
-  lv_arc_set_range(c.arc, 0, 100);
-  lv_arc_set_value(c.arc, 0);
-  lv_obj_remove_style(c.arc, NULL, LV_PART_KNOB);
-  lv_obj_clear_flag(c.arc, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_arc_width(c.arc, 8, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(c.arc, 8, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_color(c.arc, C(LINE), LV_PART_MAIN);
-  lv_obj_set_style_arc_color(c.arc, C(GOOD), LV_PART_INDICATOR);
-
-  c.soc = lbl(c.arc, 0, 0, F_LG, TXT, "--");
-  lv_obj_center(c.soc);
-
-  c.volts = lbl(card, 94, 30, F_MD, TXT, "--");
-  c.amps = lbl(card, 94, 56, F_MD, TXT, "--");
-  c.temp = lbl(card, 94, 82, F_MD, TXT, "--");
+  snprintf(t, sizeof t, "BAT %d", i + 1);
+  *title = lbl(page, 18, y, F_XS, MUTED, t);
+  *pct = lblBox(page, 202, y, 100, LV_TEXT_ALIGN_RIGHT, F_XS, TXT, "--");
+  *bar = makeBar(page, 18, y + 16, 284);
 }
 
-void buildOverview(lv_obj_t *page) {
-  buildCard(page, 0);
-  buildCard(page, 1);
+void buildGlance(lv_obj_t *page) {
+  gl.root = box(page, 0, 0, W, PAGE_H, BG, 0);
 
-  lv_obj_t *strip = box(page, 6, 122, 308, 58, CARD, 10);
-  sysCaption = lbl(strip, 12, 6, F_XS, MUTED, "DRAWING");
-  sysAmps = lbl(strip, 12, 22, F_XL, TXT, "--");
-  lbl(strip, 116, 6, F_XS, MUTED, "POWER");
-  sysPower = lbl(strip, 116, 27, F_LG, TXT, "--");
-  lbl(strip, 206, 6, F_XS, MUTED, "REMAINING");
-  sysEnergy = lbl(strip, 206, 27, F_LG, TXT, "--");
+  lv_obj_t *row = lv_obj_create(gl.root);
+  lv_obj_remove_style_all(row);
+  lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_pos(row, 0, 0);
+  lv_obj_set_size(row, W, 58);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+  gl.soc = lbl(row, 0, 0, F_HUGE, TXT, "--");
+  gl.pct = lbl(row, 0, 0, F_XL, MUTED, "%");
+
+  gl.est = lblBox(gl.root, 0, 60, W, LV_TEXT_ALIGN_CENTER, F_SM, ACCENT, "");
+
+  buildBar(gl.root, 0, 84, &gl.barTitle[0], &gl.barPct[0], &gl.bar[0]);
+  buildBar(gl.root, 1, 116, &gl.barTitle[1], &gl.barPct[1], &gl.bar[1]);
+
+  const int cw = 80;
+  gl.kw = lblBox(gl.root, 0 * cw, 148, cw, LV_TEXT_ALIGN_CENTER, F_LG, TXT, "--");
+  gl.amps = lblBox(gl.root, 1 * cw, 148, cw, LV_TEXT_ALIGN_CENTER, F_LG, TXT, "--");
+  gl.volts = lblBox(gl.root, 2 * cw, 148, cw, LV_TEXT_ALIGN_CENTER, F_LG, TXT, "--");
+  gl.temp = lblBox(gl.root, 3 * cw, 148, cw, LV_TEXT_ALIGN_CENTER, F_LG, TXT, "--");
+  const char *caps[4] = {"POWER", "CURRENT", "PACK", "TEMP"};
+  for (int i = 0; i < 4; i++) lblBox(gl.root, i * cw, 171, cw, LV_TEXT_ALIGN_CENTER, F_XS, MUTED, caps[i]);
+}
+
+void buildCharging(lv_obj_t *page) {
+  ch.root = box(page, 0, 0, W, PAGE_H, BG, 0);
+
+  lv_obj_t *row = lv_obj_create(ch.root);
+  lv_obj_remove_style_all(row);
+  lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_pos(row, 14, 0);
+  lv_obj_set_size(row, 180, 58);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+  ch.amps = lbl(row, 0, 0, F_HUGE, CHG, "--");
+  ch.unit = lbl(row, 0, 0, F_LG, MUTED, " A");
+
+  lblBox(ch.root, 196, 6, 112, LV_TEXT_ALIGN_RIGHT, F_XS, MUTED, "FULL IN");
+  ch.fullIn = lblBox(ch.root, 176, 22, 132, LV_TEXT_ALIGN_RIGHT, F_LG, TXT, "--");
+  ch.fullCap = lblBox(ch.root, 176, 46, 132, LV_TEXT_ALIGN_RIGHT, F_XS, MUTED, "AT THIS RATE");
+
+  buildBar(ch.root, 0, 70, &ch.barTitle[0], &ch.barPct[0], &ch.bar[0]);
+  buildBar(ch.root, 1, 102, &ch.barTitle[1], &ch.barPct[1], &ch.bar[1]);
+  for (int i = 0; i < 2; i++) lv_obj_set_style_bg_color(ch.bar[i], C(CHG), LV_PART_INDICATOR);
+
+  lv_obj_t *strip = box(ch.root, 6, 138, 308, 46, CARD, 10);
+  lbl(strip, 14, 5, F_XS, MUTED, "ON CHARGER");
+  ch.onCharger = lbl(strip, 14, 21, F_MD, TXT, "--");
+  lbl(strip, 130, 5, F_XS, MUTED, "PACK");
+  ch.volts = lbl(strip, 130, 21, F_MD, TXT, "--");
+  lbl(strip, 218, 5, F_XS, MUTED, "POWER");
+  ch.kw = lbl(strip, 218, 21, F_MD, TXT, "--");
 }
 
 void buildPower(lv_obj_t *page) {
@@ -216,6 +328,7 @@ void buildPower(lv_obj_t *page) {
   lv_obj_set_style_line_width(chart, 2, LV_PART_ITEMS);
   series = lv_chart_add_series(chart, C(ACCENT), LV_CHART_AXIS_PRIMARY_Y);
   lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
+  lv_obj_add_flag(chart, LV_OBJ_FLAG_GESTURE_BUBBLE);
   // Scale labels: the chart spans -2..6 kW, so zero sits three quarters of the way down.
   lbl(page, 12, 62, F_XS, MUTED, "6 kW");
   lbl(page, 12, 130, F_XS, MUTED, "0");
@@ -234,25 +347,46 @@ void buildAlerts(lv_obj_t *page) {
   lv_obj_align(alertEmpty, LV_ALIGN_CENTER, 0, -8);
 }
 
-void buildTabs(lv_obj_t *scr) {
-  const char *names[3] = {"OVERVIEW", "POWER", "ALERTS"};
-  int tw = W / 3;
-  box(scr, 0, H - TAB_H, W, TAB_H, CARD, 0);
-  for (int i = 0; i < 3; i++) {
-    lv_obj_t *b = box(scr, i * tw, H - TAB_H, tw, TAB_H, CARD, 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(b, onTab, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-    tabLabel[i] = lbl(b, 0, 0, F_SM, MUTED, names[i]);
-    lv_obj_center(tabLabel[i]);
-    tabLine[i] = box(b, 14, 0, tw - 28, 3, ACCENT, 1);
-    lv_obj_set_style_bg_opa(tabLine[i], LV_OPA_TRANSP, 0);
+// Three dots show the page. Tapping the left or right half of this strip steps pages;
+// swiping anywhere does the same.
+void buildDots(lv_obj_t *scr) {
+  lv_obj_t *strip = box(scr, 0, H - DOT_H, W, DOT_H, BG, 0);
+  lv_obj_add_flag(strip, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(strip, onDots, LV_EVENT_CLICKED, NULL);
+  int x0 = W / 2 - (NPAGES * 8 + (NPAGES - 1) * 12) / 2;
+  for (int i = 0; i < NPAGES; i++) {
+    pageDot[i] = box(strip, x0 + i * 20, 8, 8, 8, LINE, 4);
+    lv_obj_clear_flag(pageDot[i], LV_OBJ_FLAG_CLICKABLE);
   }
 }
 
 void last4(const char *serial, char *out, size_t n) {
   size_t len = strlen(serial);
   snprintf(out, n, "%s", len > 4 ? serial + len - 4 : serial);
+}
+
+void setBar(lv_obj_t *title, lv_obj_t *pct, lv_obj_t *bar, int i, const Battery &b, bool linked, bool charging) {
+  char buf[40];
+  if (b.serial[0]) {
+    char tail[8];
+    last4(b.serial, tail, sizeof tail);
+    snprintf(buf, sizeof buf, "BAT %d   #%s", i + 1, tail);
+  } else {
+    snprintf(buf, sizeof buf, "BAT %d", i + 1);
+  }
+  lv_label_set_text(title, buf);
+  (void)linked;
+  if (!b.valid) {
+    lv_label_set_text(pct, "--");
+    setColor(pct, MUTED);
+    lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+    return;
+  }
+  snprintf(buf, sizeof buf, "%d%%", (int)lroundf(b.soc));
+  lv_label_set_text(pct, buf);
+  setColor(pct, TXT);
+  lv_bar_set_value(bar, (int)lroundf(b.soc), LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(bar, C(charging ? CHG : socColor(b.soc)), LV_PART_INDICATOR);
 }
 
 }  // namespace
@@ -263,19 +397,23 @@ void ui_init() {
   lv_obj_set_style_bg_color(scr, C(BG), 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(scr, onGesture, LV_EVENT_GESTURE, NULL);
 
   buildStatusBar(scr);
-  for (int i = 0; i < 3; i++) pages[i] = box(scr, 0, PAGE_Y, W, PAGE_H, BG, 0);
-  buildOverview(pages[0]);
-  buildPower(pages[1]);
-  buildAlerts(pages[2]);
-  buildTabs(scr);
+  for (int i = 0; i < NPAGES; i++) pages[i] = box(scr, 0, PAGE_Y, W, PAGE_H, BG, 0);
+  buildGlance(pages[PAGE_OVERVIEW]);
+  buildCharging(pages[PAGE_OVERVIEW]);
+  buildPower(pages[PAGE_POWER]);
+  buildAlerts(pages[PAGE_ALERTS]);
+  buildDots(scr);
+  showMode();
   showPage(PAGE_OVERVIEW);
   lv_timer_create(onFlashTimer, 500, NULL);
 }
 
 void ui_goto(int page) { showPage(page); }
 int ui_page() { return currentPage; }
+bool ui_charging() { return chargingMode; }
 
 void ui_ack_row(int row) {
   if (row < 0 || row >= shownCount) return;
@@ -284,88 +422,132 @@ void ui_ack_row(int row) {
 }
 
 void ui_update(const Snapshot &s, const Alerts &al) {
-  float totA = 0, totW = 0, totWh = 0;
+  float totA = 0, totW = 0, capWh = 0, remWh = 0, sumV = 0, maxT = -100;
   int validN = 0, onlyIdx = 0;
-  char buf[48];
+  char buf[64], buf2[32];
   demoMode = s.demo;
 
   for (int i = 0; i < 2; i++) {
     const Battery &b = s.b[i];
-    Card &c = cards[i];
-
-    if (b.serial[0]) {
-      char tail[8];
-      last4(b.serial, tail, sizeof tail);
-      snprintf(buf, sizeof buf, "BATTERY %d   #%s", i + 1, tail);
-    } else {
-      snprintf(buf, sizeof buf, "BATTERY %d", i + 1);
-    }
-    lv_label_set_text(c.title, buf);
-    // Dot: green = live readings, amber = linked but no readings, grey = not connected
-    lv_obj_set_style_bg_color(c.dot, C(b.valid ? GOOD : (s.linked ? WARN : MUTED)), 0);
-
-    if (!b.valid) {
-      lv_arc_set_value(c.arc, 0);
-      lv_obj_set_style_arc_color(c.arc, C(LINE), LV_PART_INDICATOR);
-      lv_label_set_text(c.soc, "--");
-      lv_label_set_text(c.volts, "--");
-      lv_label_set_text(c.amps, "--");
-      lv_label_set_text(c.temp, "--");
-      setColor(c.amps, MUTED);
-      setColor(c.temp, MUTED);
-      continue;
-    }
-    lv_arc_set_value(c.arc, (int)lroundf(b.soc));
-    lv_obj_set_style_arc_color(c.arc, C(socColor(b.soc)), LV_PART_INDICATOR);
-    lv_label_set_text_fmt(c.soc, "%d%%", (int)lroundf(b.soc));
-    snprintf(buf, sizeof buf, "%.1f V", b.volts);
-    lv_label_set_text(c.volts, buf);
-    snprintf(buf, sizeof buf, "%s%.1f A", b.amps < -0.5f ? LV_SYMBOL_CHARGE " " : "", fabsf(b.amps));
-    lv_label_set_text(c.amps, buf);
-    setColor(c.amps, b.amps < -0.5f ? CHG : TXT);
-    snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(b.tempC));
-    lv_label_set_text(c.temp, buf);
-    setColor(c.temp, tempColor(b.tempC));
+    if (!b.valid) continue;
     validN++;
     onlyIdx = i;
     totA += b.amps;
     totW += b.volts * b.amps;
-    totWh += b.remainingAh * b.volts;
+    capWh += b.capacityAh * b.volts;
+    remWh += b.remainingAh * b.volts;
+    sumV += b.volts;
+    if (b.tempC > maxT) maxT = b.tempC;
+  }
+  float socAll = capWh > 0 ? remWh / capWh * 100.0f : 0;
+
+  // Smoothed power for the time estimates (positive = discharging)
+  if (validN == 0) emaInit = false;
+  else {
+    emaW = emaInit ? emaW + EMA_ALPHA * (totW - emaW) : totW;
+    emaInit = true;
   }
 
-  // One Bluetooth module serves both batteries
+  // Charging detection with hysteresis, so the screen does not flicker at the edges
+  bool modeChanged = false;
+  bool chargingNow = validN > 0 && totA < -CHARGE_IN_A;
+  bool idleNow = validN == 0 || totA > -CHARGE_OUT_A;
+  if (!chargingMode) {
+    chgCount = chargingNow ? chgCount + 1 : 0;
+    if (chgCount >= CHARGE_IN_N) {
+      chargingMode = true;
+      chargeStartTick = lv_tick_get();
+      idleCount = 0;
+      modeChanged = true;
+    }
+  } else {
+    idleCount = idleNow ? idleCount + 1 : 0;
+    if (idleCount >= CHARGE_OUT_N) {
+      chargingMode = false;
+      chgCount = 0;
+      modeChanged = true;
+    }
+  }
+  if (modeChanged) showMode();
+
+  // Link indicator: one Bluetooth module serves both batteries
   setColor(bleIcon, s.linked ? ACCENT : MUTED);
-  if (s.linked && s.module[0]) {
-    char tail[8];
-    last4(s.module, tail, sizeof tail);
-    lv_label_set_text(bleTail, tail);
-  } else {
-    lv_label_set_text(bleTail, "");
+  lv_label_set_text(bleText, s.linked ? "LINKED" : "NO LINK");
+  setColor(bleText, s.linked ? ACCENT : MUTED);
+
+  // Bars on both screens
+  for (int i = 0; i < 2; i++) {
+    setBar(gl.barTitle[i], gl.barPct[i], gl.bar[i], i, s.b[i], s.linked, false);
+    setBar(ch.barTitle[i], ch.barPct[i], ch.bar[i], i, s.b[i], s.linked, true);
   }
 
-  // System totals. With no readings they show "--", never zeros that look measured.
+  // ---- Glance screen. With no readings everything shows "--", never zeros that look measured.
   if (validN == 0) {
-    lv_label_set_text(sysCaption, "NO DATA");
-    setColor(sysCaption, MUTED);
-    lv_label_set_text(sysAmps, "--");
-    setColor(sysAmps, MUTED);
-    lv_label_set_text(sysPower, "--");
-    lv_label_set_text(sysEnergy, "--");
+    lv_label_set_text(gl.soc, "--");
+    setColor(gl.soc, MUTED);
+    setColor(gl.pct, MUTED);
+    lv_label_set_text(gl.est, s.linked ? "no readings from the batteries yet" : "looking for the battery module");
+    setColor(gl.est, MUTED);
+    lv_label_set_text(gl.kw, "--");
+    lv_label_set_text(gl.amps, "--");
+    lv_label_set_text(gl.volts, "--");
+    lv_label_set_text(gl.temp, "--");
+    setColor(gl.temp, TXT);
   } else {
-    if (validN == 1) snprintf(buf, sizeof buf, "BAT %d ONLY", onlyIdx + 1);
-    else snprintf(buf, sizeof buf, "%s", totA > 1 ? "DRAWING" : (totA < -1 ? "CHARGING" : "IDLE"));
-    lv_label_set_text(sysCaption, buf);
-    setColor(sysCaption, (validN == 2 && totA < -1) ? CHG : MUTED);
-    snprintf(buf, sizeof buf, "%.1f A", fabsf(totA));
-    lv_label_set_text(sysAmps, buf);
-    setColor(sysAmps, totA < -1 ? CHG : TXT);
-    snprintf(buf, sizeof buf, "%.2f kW", fabsf(totW) / 1000.0f);
-    lv_label_set_text(sysPower, buf);
-    snprintf(buf, sizeof buf, "%.2f kWh", totWh / 1000.0f);
-    lv_label_set_text(sysEnergy, buf);
+    lv_label_set_text_fmt(gl.soc, "%d", (int)lroundf(socAll));
+    setColor(gl.soc, TXT);
+    setColor(gl.pct, MUTED);
+    if (validN == 1) {
+      snprintf(buf, sizeof buf, "BAT %d only", onlyIdx + 1);
+      setColor(gl.est, WARN);
+    } else if (emaW > MIN_ESTIMATE_W && fmtDuration(remWh / emaW, buf2, sizeof buf2)) {
+      snprintf(buf, sizeof buf, "about %s left at this draw", buf2);
+      setColor(gl.est, ACCENT);
+    } else if (emaW < -MIN_ESTIMATE_W) {
+      snprintf(buf, sizeof buf, "charging");
+      setColor(gl.est, CHG);
+    } else {
+      snprintf(buf, sizeof buf, "%s", emaW > MIN_ESTIMATE_W ? "plenty left at this draw" : "idle");
+      setColor(gl.est, MUTED);
+    }
+    lv_label_set_text(gl.est, buf);
+    snprintf(buf, sizeof buf, "%.1f kW", fabsf(totW) / 1000.0f);
+    lv_label_set_text(gl.kw, buf);
+    snprintf(buf, sizeof buf, "%.0f A", fabsf(totA));
+    lv_label_set_text(gl.amps, buf);
+    snprintf(buf, sizeof buf, "%.1f V", sumV / validN);
+    lv_label_set_text(gl.volts, buf);
+    snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(maxT));
+    lv_label_set_text(gl.temp, buf);
+    setColor(gl.temp, tempColor(maxT));
   }
 
-  // Power history (gaps when there is no data)
+  // ---- Charging screen
+  if (validN == 0) {
+    lv_label_set_text(ch.amps, "--");
+    lv_label_set_text(ch.fullIn, "--");
+    lv_label_set_text(ch.onCharger, "--");
+    lv_label_set_text(ch.volts, "--");
+    lv_label_set_text(ch.kw, "--");
+  } else {
+    snprintf(buf, sizeof buf, "%.1f", fabsf(totA));
+    lv_label_set_text(ch.amps, buf);
+    // Time to full: remaining energy over the smoothed charge power. Real chargers slow down
+    // near the top, so this is a lower bound, which the caption says.
+    if (emaW < -MIN_ESTIMATE_W && fmtDuration((capWh - remWh) / -emaW, buf2, sizeof buf2)) lv_label_set_text(ch.fullIn, buf2);
+    else lv_label_set_text(ch.fullIn, "--");
+    uint32_t el = lv_tick_elaps(chargeStartTick) / 1000;
+    if (!chargingMode) lv_label_set_text(ch.onCharger, "--");
+    else if (el < 60) lv_label_set_text(ch.onCharger, "just now");
+    else if (el < 3600) lv_label_set_text_fmt(ch.onCharger, "%u min", (unsigned)(el / 60));
+    else lv_label_set_text_fmt(ch.onCharger, "%u h %02u m", (unsigned)(el / 3600), (unsigned)((el % 3600) / 60));
+    snprintf(buf, sizeof buf, "%.1f V", sumV / validN);
+    lv_label_set_text(ch.volts, buf);
+    snprintf(buf, sizeof buf, "%.2f kW", fabsf(totW) / 1000.0f);
+    lv_label_set_text(ch.kw, buf);
+  }
+
+  // ---- Power history (gaps when there is no data)
   const int16_t NONE = -32768;
   int16_t sample = validN ? (int16_t)lroundf(totW / 100.0f) : NONE;  // tenths of kW
   lv_chart_set_next_value(chart, series, validN ? sample : LV_CHART_POINT_NONE);
@@ -388,7 +570,7 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     lv_label_set_text(pwrSub, buf);
   }
 
-  // Alerts: detect new or worsened alerts, jump to the alerts page for them
+  // ---- Alerts: detect new or worsened alerts, jump to the alerts page for them
   int8_t nowSev[MAX_IDS];
   for (int i = 0; i < MAX_IDS; i++) nowSev[i] = -1;
   for (int i = 0; i < al.count; i++) if (al.items[i].id < MAX_IDS) nowSev[al.items[i].id] = al.items[i].sev;
@@ -420,19 +602,21 @@ void ui_update(const Snapshot &s, const Alerts &al) {
   if (al.count == 0) {
     lv_label_set_text(chipLabel, "ALL CLEAR");
     setColor(chipLabel, GOOD);
-    lv_label_set_text(tabLabel[PAGE_ALERTS], "ALERTS");
     lv_obj_clear_flag(alertEmpty, LV_OBJ_FLAG_HIDDEN);
   } else {
     snprintf(buf, sizeof buf, "%d %s", al.count, al.count == 1 ? "ALERT" : "ALERTS");
     lv_label_set_text(chipLabel, buf);
     setColor(chipLabel, sevColor(worst));
-    snprintf(buf, sizeof buf, "ALERTS (%d)", al.count);
-    lv_label_set_text(tabLabel[PAGE_ALERTS], buf);
     lv_obj_add_flag(alertEmpty, LV_OBJ_FLAG_HIDDEN);
   }
   lv_obj_center(chipLabel);
-  lv_obj_center(tabLabel[PAGE_ALERTS]);
+
+  // When the last alert clears while you are looking at the alerts page, go back to the
+  // home page. Opening the page yourself with nothing active does not bounce you out.
+  bool allCleared = prevAlertCount > 0 && al.count == 0 && currentPage == PAGE_ALERTS;
+  prevAlertCount = al.count;
 
   if (fresh) showPage(PAGE_ALERTS);
+  else if (modeChanged || allCleared) showPage(PAGE_OVERVIEW);
   else applyFlash();
 }

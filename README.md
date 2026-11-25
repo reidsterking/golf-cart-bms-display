@@ -30,7 +30,7 @@ pio run -e native && mkdir -p sim/out && .pio/build/native/program sim/out && py
 ## Layout
 
 - `src/model.h` data model; the only thing the UI depends on
-- `src/ui/` LVGL dashboard
+- `src/ui/` LVGL dashboard. Screens: Glance (driving and idle), Charging (replaces Glance automatically while charging), Power graph, Alerts. Swipe, or tap the left or right half of the dot strip, to change page. Screenshots in `docs/screens/`.
 - `src/alerts.cpp` alert rules
 - `src/sim_source.cpp` simulated data, to be replaced by the Bluetooth source
 - `src/ble_source.cpp` live source: one link to the module, decoder still a stub

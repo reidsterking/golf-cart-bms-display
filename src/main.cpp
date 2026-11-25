@@ -8,6 +8,7 @@
 #include "model.h"
 #include "ble_source.h"
 #include "sim_source.h"
+#include "screen_power.h"
 #include "ui/ui.h"
 
 // Panel quirks. If colors look inverted, set CYD_INVERT to 1.
@@ -34,8 +35,15 @@ static void flush(lv_disp_drv_t *d, const lv_area_t *a, lv_color_t *c) {
   lv_disp_flush_ready(d);
 }
 
+static volatile bool fingerDown = false;  // for the screen power logic
+static bool swallowTouch = false;         // the tap that wakes the screen must not press anything
+
 static void readTouch(lv_indev_drv_t *, lv_indev_data_t *data) {
-  if (touch.tirqTouched() && touch.touched()) {
+  bool pressed = touch.tirqTouched() && touch.touched();
+  fingerDown = pressed;
+  if (!pressed) swallowTouch = false;
+  else if (!screen_power_on()) swallowTouch = true;
+  if (pressed && !swallowTouch) {
     TS_Point p = touch.getPoint();
     int x = map(p.x, TOUCH_X_MIN, TOUCH_X_MAX, 0, W);
     int y = map(p.y, TOUCH_Y_MIN, TOUCH_Y_MAX, 0, H);
@@ -53,6 +61,9 @@ void setup() {
   tft.setRotation(1);  // landscape, USB connector on the left
   tft.invertDisplay(CYD_INVERT);
   tft.fillScreen(TFT_BLACK);
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, HIGH);  // backlight on; screen_power switches it off when the cart is idle
+  screen_power_init(millis());
 
   touchSpi.begin(25, 39, 32, 33);  // SCLK, MISO, MOSI, CS
   touch.begin(touchSpi);
@@ -82,11 +93,11 @@ void setup() {
 
 void loop() {
   static uint32_t lastData = 0;
+  static Snapshot snap;
+  static Alerts alerts;
   uint32_t now = millis();
   if (now - lastData >= 2000) {
     lastData = now;
-    static Snapshot snap;
-    static Alerts alerts;
 #ifdef DEMO_DATA
     sim_step(snap, now);  // fake numbers, labeled DEMO DATA on screen
 #else
@@ -95,6 +106,17 @@ void loop() {
     alerts_eval(snap, alerts, now);
     ui_update(snap, alerts);
   }
+
+  // Backlight: off when the cart has pulled almost no power for a while, on when it pulls
+  // power again, on a tap, or on a new warning. The screen keeps updating while dark.
+  static bool backlight = true;
+  bool wantOn = screen_power_step(now, snap, alerts, ui_charging(), fingerDown);
+  if (wantOn != backlight) {
+    backlight = wantOn;
+    digitalWrite(TFT_BL, wantOn ? HIGH : LOW);
+    Serial.printf("screen %s%s%s\n", wantOn ? "on (" : "off", wantOn ? screen_power_reason() : "", wantOn ? ")" : "");
+  }
+
   lv_timer_handler();
   delay(5);
 }

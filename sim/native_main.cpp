@@ -51,10 +51,10 @@ int main(int argc, char **argv) {
   lv_disp_drv_register(&drv);
   ui_init();
 
-  const char *names[] = {"driving", "charging", "alarm", "offline", "realnow", "notfound"};
+  const char *names[] = {"driving", "charging", "alarm", "offline", "realnow", "notfound", "charging_mid", "idle"};
   const char *pages[] = {"overview", "power", "alerts"};
   uint32_t now = 1000;
-  for (int sc = 0; sc < 6; sc++) {
+  for (int sc = 0; sc < 8; sc++) {
     Snapshot s;
     sim_scenario(s, sc);
     Alerts al;
@@ -69,7 +69,8 @@ int main(int argc, char **argv) {
     }
     alerts_eval(s, al, now);
     ui_update(s, al);
-    printf("scenario %-9s alerts=%d -> auto page after update: %d\n", names[sc], al.count, ui_page());
+    printf("scenario %-12s alerts=%d -> auto page after update: %d, charging screen: %d\n", names[sc], al.count,
+           ui_page(), (int)ui_charging());
     settle();
     dump(out + "/" + names[sc] + "_auto.ppm");
     for (int p = 0; p < 3; p++) {
@@ -92,6 +93,14 @@ int main(int argc, char **argv) {
       ui_goto(PAGE_POWER);
       ui_update(s, al);
       printf("   after update with unchanged alerts, page stays: %d (expect 1)\n", ui_page());
+      // all alerts clear while looking at the alerts page: back to the home page
+      ui_goto(PAGE_ALERTS);
+      Alerts cleared;
+      ui_update(s, cleared);
+      printf("   alerts cleared while on the alerts page -> page %d (expect 0)\n", ui_page());
+      ui_goto(PAGE_ALERTS);
+      ui_update(s, cleared);
+      printf("   opening the alerts page with nothing active stays -> page %d (expect 2)\n", ui_page());
     }
   }
   return 0;
