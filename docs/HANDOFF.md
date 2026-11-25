@@ -60,3 +60,29 @@ Still open:
 - `pio run -e proxy-clone -t upload` advertises the clone with no module present (forwards nothing). The Mac scan sees it: name `GC2RB48300087\r`, service FFE0, manufacturer data FFFF:105544364049. So the clone is visible to a scanner.
 - Epoch Pro (Motive power module screen) still lists "No related device" with the clone advertising, even when frontmost and after relaunch. The board saw no connection attempt. Cause unknown. Untested ideas: name without the trailing CR, a different address type, advertising type or interval. The old clone layout (name in the primary packet, manufacturer data in the scan response) was the reverse of the real module; it is now matched to the real layout, which did not change the result.
 - The relay now prints `REAL ADV ...` with the real module's raw payload, address type and advertising type when it connects. Use that to match the clone byte for byte once the module is in range.
+
+## Findings with the module in range (read-only, no writes)
+- Real module advertisement as captured by the board (ADV_IND, public address 10:55:44:36:40:49, 27 bytes):
+  `02 01 05 | 03 02 E0 FF | 09 FF FF FF 10 55 44 36 40 49 | 02 09 0D | 06 16 33 33 34 35 36`
+  i.e. flags 0x05 (not 0x06), an INCOMPLETE 16-bit service list (type 0x02) holding FFE0, manufacturer data FFFF+address, a complete local name that is only a carriage return (0x0D), and service data for UUID 0x3333 with payload `34 35 36` (ASCII "456").
+- The GAP Device Name (0x2A00) is also just `0D`. The name `GC2RB48300087` could not be reproduced in this capture; where it came from is unverified. Matching on the name alone made the board miss the module, so the relay and probe now also match the manufacturer data.
+- Preferred connection parameters (0x2A04): min 20 ms, max 40 ms, latency 0, timeout 6000 ms.
+- All readable FFE slots (FFE1, FFE2, FFE3, FFE5, FFE6, 128 bytes each) read all zeros, no changes over 55 s, no FFE4 notifications. Voltage and SOC cannot be zero on a live battery, so these slots are not holding live readings; data only appears after a request from the app.
+- The clone has been advertising the wrong packet (flags 0x06, complete list, full name). Next step: advertise the exact 27 bytes above as the clone's advertising data.
+
+## Relay result (2026-11-25): the app accepts the clone, but no replies come back
+- Advertising the exact 27 byte packet from the real module (flags 0x05, incomplete service list, FFFF+address, name CR, service data 0x3333 "456") makes Epoch Pro list the clone ("Motive power module" screen) and connect to it. So the earlier failure was the advertisement. The relay now copies the real payload (`realAdv`).
+- Frames the app writes (all to FFE1, write without response, identical on two runs; all forwarded to the module with success):
+  1. `FA 00 F1 02 FF FC FF E0 18 3C 80 80 FF FC FF E0 18 40 80 80 50 0D`
+  2. `FA 00 F0 01 00 00 00 01 00 18 41 FF 80 FF FF FF FF FF FF FF FF 13 CA`
+  3. `FA 00 F1 00 75 6C`
+  4. `FA F3 16 EA 64 00 00 01 C9 EE`
+  5. `FA F3 16 75 FC 01 00 02 63 53`
+  6. `FA F2 03 9D C7 00 02 0F 8D`
+  7. `FA F2 03 9D C6 00 01 1E 4C` (sent twice)
+  8. `FA F3 16 EA 64 00 00 01 C9 EE` (repeated)
+  Structure guess (unverified): FA start byte, 2 CRC-like bytes at the end. Frames 1 and 2 contain what look like 29 bit CAN ids and masks (183C8080, 18408080, 18 41 FF 80), so the module may be a CAN bridge that configures filters first. Treat as a hypothesis.
+- The module never sent a notification (FFE4, subscribed, ok) and the app never read a slot, so through the relay the app shows Idle, 0 A, 0 V, 0%. The app resends after about 4.5 s with no reply.
+- Real link to the module: MTU 131, so frame size is not the problem. FFE1/2/3 are read + write-no-response, FFE4 notify only, FFE5 read, FFE6 read/write/write-no-response.
+- With the board held in reset and Epoch Pro connected directly, the app shows data (cart charging): Charging, 14.9 A, 60.0 Ah, 54.3 V, 808 W, 13.5 C, configuration 1S2P, and on Details two batteries with serial suffixes 0716 and 0078, each SOC 1%. So the module does reply to the app directly but not through the relay. Open question: why. Candidates: the module wants an encrypted/bonded link (the Mac may be bonded, the board is not), connection parameters, or a subscription to something the clone does not mirror.
+- The app's SOC of 1% looks doubtful: 54.3 V at 14.9 A of charge is not what an empty 16S LFP pack shows. The app's SOC may be uncalibrated.

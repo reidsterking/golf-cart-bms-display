@@ -42,12 +42,27 @@ static bool connectModule() {
     NimBLEAdvertisedDevice d = res.getDevice(i);
     std::string n = d.getName();
     std::transform(n.begin(), n.end(), n.begin(), ::tolower);
-    if (n.find("gc2rb") == std::string::npos) continue;
+    // The name may be missing from the packet we caught, so also match the manufacturer
+    // data (FF FF + the module address 10:55:44:36:40:49).
+    static const uint8_t MFG[] = {0xFF, 0xFF, 0x10, 0x55, 0x44, 0x36, 0x40, 0x49};
+    bool mfgHit = d.haveManufacturerData() && d.getManufacturerData() == std::string((const char *)MFG, sizeof(MFG));
+    if (n.find("gc2rb") == std::string::npos && !mfgHit) continue;
     client = NimBLEDevice::createClient();
     if (!client->connect(&d)) {
       NimBLEDevice::deleteClient(client);
       client = nullptr;
       continue;
+    }
+    // Generic Access values (read only). The TI update service f000ffc0 is not touched.
+    NimBLERemoteService *gap = client->getService(NimBLEUUID((uint16_t)0x1800));
+    if (gap) {
+      for (auto *c : *gap->getCharacteristics(true)) {
+        if (!c->canRead()) continue;
+        std::string v = c->readValue();
+        Serial.printf("  GAP %s len=%u: ", c->getUUID().toString().c_str(), (unsigned)v.size());
+        printHex(v, 24);
+        Serial.printf(" '%s'\n", clean(v).c_str());
+      }
     }
     NimBLERemoteService *svc = client->getService(NimBLEUUID((uint16_t)0xFFE0));
     if (!svc) { client->disconnect(); continue; }
