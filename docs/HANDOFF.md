@@ -85,4 +85,14 @@ Still open:
 - The module never sent a notification (FFE4, subscribed, ok) and the app never read a slot, so through the relay the app shows Idle, 0 A, 0 V, 0%. The app resends after about 4.5 s with no reply.
 - Real link to the module: MTU 131, so frame size is not the problem. FFE1/2/3 are read + write-no-response, FFE4 notify only, FFE5 read, FFE6 read/write/write-no-response.
 - With the board held in reset and Epoch Pro connected directly, the app shows data (cart charging): Charging, 14.9 A, 60.0 Ah, 54.3 V, 808 W, 13.5 C, configuration 1S2P, and on Details two batteries with serial suffixes 0716 and 0078, each SOC 1%. So the module does reply to the app directly but not through the relay. Open question: why. Candidates: the module wants an encrypted/bonded link (the Mac may be bonded, the board is not), connection parameters, or a subscription to something the clone does not mirror.
-- The app's SOC of 1% looks doubtful: 54.3 V at 14.9 A of charge is not what an empty 16S LFP pack shows. The app's SOC may be uncalibrated.
+- The user confirmed the batteries really were dead, so the app's 1% SOC was correct. (An earlier note here doubted it from the 54.3 V charging voltage; that doubt was wrong. Charging voltage under 14.9 A says little about SOC on a nearly empty pack.)
+
+## Relay experiments that did NOT make the module reply (2026-11-25)
+All of these were run with Epoch Pro connected to the clone while the module was charging; in every case the module accepted all forwarded writes and sent no notification, and the app showed Idle, 0 A, 0 V, 0%. Direct connection (no board) works and shows real data.
+- `proxy-pair`: the board asks the module for a bonded link (Just Works). `secureConnection()` returned 0 and no pairing callback fired. The module appears not to pair.
+- `proxy-late`: the board subscribes to FFE4 on the module only when the app subscribes on the clone (the app subscribes about 5 s before its first write, or 90 ms before it on a first connection). No change.
+- `proxy-params`: the board connects with the module's preferred link settings (verified 40 ms interval, latency 0, 6000 ms timeout). No change.
+- Descriptor listing: only FFE4 has a descriptor (0x2902). No user descriptions.
+- Also ruled out earlier: advertisement (now an exact copy), MTU (131 on the module link), subscription success.
+- The app sends frames 1 and 2 only on a first connection and frames 3 to 8 every time; it resends about 4.5 s after connecting when nothing comes back.
+- Remaining ideas: (a) iPhone capture of the app talking directly to the module (PacketLogger, "New iOS Trace", Apple Bluetooth logging profile), best odds; (b) a random own-address on the board (the Mac connects with a random address, the board with its public one), low odds; (c) Android HCI snoop.

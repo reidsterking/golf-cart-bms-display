@@ -64,6 +64,10 @@ class CharCb : public NimBLECharacteristicCallbacks {
     enqueue(0, idxOf(c), (const uint8_t *)v.data(), v.size());
   }
   void onRead(NimBLECharacteristic *c) override { enqueue(2, idxOf(c), nullptr, 0); }
+  void onSubscribe(NimBLECharacteristic *c, ble_gap_conn_desc *, uint16_t subValue) override {
+    uint8_t v = (uint8_t)subValue;
+    enqueue(3, idxOf(c), &v, 1);
+  }
 };
 static CharCb charCb;
 
@@ -78,6 +82,12 @@ static SrvCb srvCb;
 
 class CliCb : public NimBLEClientCallbacks {
   void onDisconnect(NimBLEClient *) override { realUp = false; }
+#ifdef PAIR
+  void onAuthenticationComplete(ble_gap_conn_desc *d) override {
+    Serial.printf("PAIRING complete: encrypted=%d authenticated=%d bonded=%d keysize=%d\n", (int)d->sec_state.encrypted,
+                  (int)d->sec_state.authenticated, (int)d->sec_state.bonded, (int)d->sec_state.key_size);
+  }
+#endif
 };
 static CliCb cliCb;
 
@@ -130,12 +140,23 @@ static bool connectReal() {
 
     real = NimBLEDevice::createClient();
     real->setClientCallbacks(&cliCb, false);
+#ifdef LINK_PARAMS
+    // The module's preferred values (GAP 0x2A04): 20 to 40 ms interval, latency 0, 6 s timeout.
+    real->setConnectionParams(16, 32, 0, 600);  // interval in 1.25 ms units, timeout in 10 ms units
+#endif
     if (!real->connect(&d)) {
       Serial.println("connect failed");
       NimBLEDevice::deleteClient(real);
       real = nullptr;
       continue;
     }
+#ifdef PAIR
+    // Ask the module for an encrypted, bonded link (Just Works, no passkey).
+    Serial.println("Requesting pairing with the module...");
+    bool sec = real->secureConnection();
+    Serial.printf("secureConnection() returned %d\n", (int)sec);
+    delay(1500);
+#endif
     NimBLERemoteService *svc = real->getService(NimBLEUUID(SVC_UUID));
     if (!svc) {
       Serial.println("module has no 0xFFE0 service");
@@ -149,6 +170,14 @@ static bool connectReal() {
     printHex(d.getPayload(), d.getPayloadLength(), 62);
     Serial.println();
     realAdv = std::string((const char *)d.getPayload(), d.getPayloadLength());
+    // Sometimes only the 17 byte primary packet is caught (no name, no service data).
+    // Use the full 27 byte packet recorded earlier in that case.
+    static const uint8_t FULL_ADV[] = {0x02, 0x01, 0x05, 0x03, 0x02, 0xE0, 0xFF, 0x09, 0xFF, 0xFF, 0xFF, 0x10, 0x55, 0x44,
+                                       0x36, 0x40, 0x49, 0x02, 0x09, 0x0D, 0x06, 0x16, 0x33, 0x33, 0x34, 0x35, 0x36};
+    if (realAdv.size() < sizeof(FULL_ADV)) {
+      Serial.printf("caught only %u advert bytes, using the recorded 27 byte packet\n", (unsigned)realAdv.size());
+      realAdv = std::string((const char *)FULL_ADV, sizeof(FULL_ADV));
+    }
     realName = d.getName();
     if (!matches(realName)) {
       // Name not in the caught packet: use the GAP device name, else the recorded one.
@@ -163,12 +192,29 @@ static bool connectReal() {
     Serial.printf("CONNECTED to module '%s' %s\n", clean(realName).c_str(), d.getAddress().toString().c_str());
 
     Serial.printf("  link to module: MTU=%u\n", (unsigned)real->getMTU());
+    {
+      ble_gap_conn_desc cd;
+      if (ble_gap_conn_find(real->getConnId(), &cd) == 0)
+        Serial.printf("  link params: interval=%.2f ms latency=%u timeout=%u ms\n", cd.conn_itvl * 1.25,
+                      (unsigned)cd.conn_latency, (unsigned)cd.supervision_timeout * 10);
+    }
     for (int i2 = 1; i2 <= NCHAR; i2++) {
       rc[i2] = svc->getCharacteristic(NimBLEUUID((uint16_t)(SVC_UUID + i2)));
       if (!rc[i2]) continue;
       Serial.printf("  ffe%d props: read=%d write=%d writeNR=%d notify=%d indicate=%d\n", i2, (int)rc[i2]->canRead(),
                     (int)rc[i2]->canWrite(), (int)rc[i2]->canWriteNoResponse(), (int)rc[i2]->canNotify(),
                     (int)rc[i2]->canIndicate());
+      // List descriptors (CCCD, user description ...). Reading them is harmless.
+      for (auto *ds : *rc[i2]->getDescriptors(true)) {
+        Serial.printf("    ffe%d descriptor %s", i2, ds->getUUID().toString().c_str());
+        if (ds->getUUID() == NimBLEUUID((uint16_t)0x2901)) Serial.printf(" = '%s'", std::string(ds->readValue()).c_str());
+        Serial.println();
+      }
+#ifdef LATE_SUB
+      // Subscribe on the real module only when the app subscribes on the clone.
+      if (rc[i2]->canNotify()) Serial.printf("  ffe%d: waiting for the app to subscribe\n", i2);
+      else
+#endif
       if (rc[i2]->canNotify()) {
         bool ok = rc[i2]->subscribe(true, onNotify);
         Serial.printf("  ffe%d subscribe(notify) ok=%d\n", i2, (int)ok);
@@ -198,6 +244,10 @@ void setup() {
   q = xQueueCreate(24, sizeof(Msg));
   NimBLEDevice::init("GC2RB-proxy");
   NimBLEDevice::setMTU(247);
+#ifdef PAIR
+  NimBLEDevice::setSecurityAuth(true, false, true);  // bonding, no MITM, secure connections
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+#endif
 
   server = NimBLEDevice::createServer();
   server->setCallbacks(&srvCb);
@@ -291,6 +341,14 @@ void loop() {
         cc[m.idx]->setValue(m.data, m.len);
         cc[m.idx]->notify();
       }
+    } else if (m.dir == 3) {
+      Serial.printf("[%10lu] APP subscribes ffe%d value=%u\n", millis(), m.idx, (unsigned)m.data[0]);
+#ifdef LATE_SUB
+      if (rc[m.idx] && rc[m.idx]->canNotify()) {
+        bool ok = rc[m.idx]->subscribe((m.data[0] & 1) != 0, onNotify);
+        Serial.printf("   mirrored to module: %s\n", ok ? "ok" : "FAILED");
+      }
+#endif
     } else {
       Serial.printf("[%10lu] APP reads ffe%d\n", millis(), m.idx);
     }
