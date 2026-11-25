@@ -1,124 +1,242 @@
+// Live data source: one Bluetooth link to the GC2RB module, which serves both batteries.
+//
+// Protocol (see docs/PROTOCOL.md): frames are 0xFA | addr | func | payload | CRC16/MODBUS
+// (low byte first, computed over the whole frame). Requests are written to FFE1, replies
+// arrive as 20 byte notifications on FFE4 and are joined until the CRC checks out.
+// The module answers the Arduino core's own Bluetooth stack (Bluedroid) but ignored every
+// request sent through NimBLE, so this file deliberately uses BLEDevice.
+// Only read requests are sent, and nothing is ever written to the firmware-update service.
 #include "ble_source.h"
 #include <Arduino.h>
-#include <NimBLEDevice.h>
+#include <BLEDevice.h>
 #include <ctype.h>
 #include <string.h>
 
 namespace {
 
 const uint16_t SVC_UUID = 0xFFE0;
+const uint16_t WRITE_UUID = 0xFFE1;
 const uint16_t NOTIFY_UUID = 0xFFE4;
-const uint32_t STALE_MS = 10000;  // readings older than this are treated as lost
+const uint32_t STALE_MS = 15000;  // readings older than this are treated as lost
+const uint32_t POLL_MS = 5000;    // the official app asks every 5 s
 
 SemaphoreHandle_t mtx;
 Snapshot snap;
-uint32_t lastData = 0;
-NimBLEClient *client = nullptr;
+uint32_t lastData[2] = {0, 0};
+BLEClient *client = nullptr;
+BLERemoteCharacteristic *writeChr = nullptr;
 volatile bool linkedFlag = false;
 
-// TODO(protocol): decode one notification from the module into the snapshot's
-// two batteries (s.b[0], s.b[1]). Return true only when the packet really
-// contained readings. The protocol is not known yet, so this must not invent values.
-bool decode(const uint8_t *data, size_t len, Snapshot &s) {
-  (void)data;
-  (void)len;
-  (void)s;
-  return false;
+// Reply reassembly (touched from the notification callback and the BLE task)
+uint8_t rx[300];
+size_t rxLen = 0;
+
+uint16_t crc16(const uint8_t *p, size_t n) {
+  uint16_t c = 0xFFFF;
+  for (size_t i = 0; i < n; i++) {
+    c ^= p[i];
+    for (int k = 0; k < 8; k++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+  }
+  return c;
 }
+
+bool frameOk(const uint8_t *f, size_t n) {
+  if (n < 5 || f[0] != 0xFA) return false;
+  uint16_t want = f[n - 2] | (f[n - 1] << 8);
+  return crc16(f, n - 2) == want;
+}
+
+uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+int16_t s16(const uint8_t *p) { return (int16_t)be16(p); }
 
 void lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
 void unlock() { xSemaphoreGive(mtx); }
 
-void sanitize(const std::string &in, char *out, size_t n) {
-  size_t k = 0;
-  for (char ch : in) {
-    if (isalnum((unsigned char)ch) && k + 1 < n) out[k++] = ch;
+void sendFrame(uint8_t *f, size_t n) {
+  if (!writeChr) return;
+  lock();
+  rxLen = 0;
+  unlock();
+  writeChr->writeValue(f, n, false);  // write without response, as the official app does
+}
+
+// Block read request: FA F3 16 <reg hi> <reg lo> <index> 00 <register count> CRC
+void sendBlockRead(uint16_t reg, uint8_t index, uint8_t count) {
+  uint8_t f[10] = {0xFA, 0xF3, 0x16, (uint8_t)(reg >> 8), (uint8_t)reg, index, 0x00, count, 0, 0};
+  uint16_t c = crc16(f, 8);
+  f[8] = c & 0xFF;
+  f[9] = c >> 8;
+  sendFrame(f, sizeof f);
+}
+
+void sendPing() {
+  uint8_t f[6] = {0xFA, 0x00, 0xF1, 0x00, 0x75, 0x6C};  // the app's first frame; the module echoes it
+  sendFrame(f, sizeof f);
+}
+
+bool plausible(float volts, float soc) { return volts > 20.0f && volts < 70.0f && soc >= 0.0f && soc <= 100.0f; }
+
+// Battery block: 164 data bytes = 82 big-endian words. Field positions (word index):
+//   7 design capacity in mAh, 23 volts x0.01, 24 amps x0.1 (signed), 33 SOC x0.1,
+//   52 first temperature in C; the last 9 bytes are the ASCII serial number.
+// Sign of the current: the module reports a small negative value at idle and the app shows
+// charging as positive, so raw positive is treated as charging (UNVERIFIED while discharging).
+void decodeBattery(uint8_t index, const uint8_t *d, size_t n) {
+  if (index < 1 || index > 2 || n != 164) return;
+  float volts = be16(d + 23 * 2) / 100.0f;
+  float soc = be16(d + 33 * 2) / 10.0f;
+  if (!plausible(volts, soc)) {
+    Serial.printf("battery %u reply rejected (volts=%.2f soc=%.1f)\n", index, volts, soc);
+    return;
   }
-  out[k] = 0;
+  Battery b;
+  b.volts = volts;
+  b.soc = soc;
+  b.amps = -(s16(d + 24 * 2) / 10.0f);  // model: positive = discharging, negative = charging
+  b.tempC = (float)be16(d + 52 * 2);
+  b.capacityAh = be16(d + 7 * 2) / 1000.0f;
+  b.remainingAh = b.capacityAh * soc / 100.0f;
+  for (size_t i = 0; i < 9 && i < sizeof(b.serial) - 1; i++) {
+    uint8_t ch = d[n - 9 + i];
+    b.serial[i] = isalnum(ch) ? (char)ch : '?';
+  }
+  b.valid = true;
+  Serial.printf("battery %u: serial=%s soc=%.1f%% volts=%.2f amps=%.1f temp=%.0fC cap=%.1fAh left=%.1fAh\n", index,
+                b.serial, b.soc, b.volts, b.amps, b.tempC, b.capacityAh, b.remainingAh);
+  lock();
+  snap.b[index - 1] = b;
+  lastData[index - 1] = millis();
+  unlock();
 }
 
-bool isModule(const std::string &name) {
-  std::string l = name;
-  for (auto &ch : l) ch = tolower((unsigned char)ch);
-  return l.find("gc2rb") != std::string::npos;
+// System block: 110 data bytes. Word 4 is SOC, 7 volts x0.01, 8 amps x0.1 (signed), 9 temperature x0.1.
+// It is only logged, as a cross-check against the two battery blocks.
+void decodeSystem(const uint8_t *d, size_t n) {
+  if (n != 110) return;
+  Serial.printf("system: soc=%u volts=%.2f amps=%.1f temp=%.1f\n", be16(d + 8), be16(d + 14) / 100.0f,
+                s16(d + 16) / 10.0f, be16(d + 18) / 10.0f);
 }
 
-class LinkCb : public NimBLEClientCallbacks {
-  void onDisconnect(NimBLEClient *) override { linkedFlag = false; }
+void handleFrame(const uint8_t *f, size_t n) {
+  if (n >= 8 && f[1] == 0xF3 && f[2] == 0x16) {
+    uint8_t index = f[3], bytes = f[4];
+    if ((size_t)bytes + 7 != n) return;
+    if (bytes == 164) decodeBattery(index, f + 5, bytes);
+    else if (bytes == 110) decodeSystem(f + 5, bytes);
+  }
+}
+
+void onNotify(BLERemoteCharacteristic *, uint8_t *d, size_t n, bool) {
+  lock();
+  if (rxLen + n > sizeof rx) rxLen = 0;  // lost sync, start over
+  memcpy(rx + rxLen, d, n);
+  rxLen += n;
+  bool done = frameOk(rx, rxLen);
+  uint8_t copy[sizeof rx];
+  size_t len = rxLen;
+  if (done) {
+    memcpy(copy, rx, len);
+    rxLen = 0;
+  }
+  unlock();
+  if (done) handleFrame(copy, len);
+}
+
+class LinkCb : public BLEClientCallbacks {
+  void onConnect(BLEClient *) override {}
+  void onDisconnect(BLEClient *) override { linkedFlag = false; }
 };
 LinkCb linkCb;
 
-void onNotify(uint8_t *d, size_t n) {
-  Serial.printf("[%10lu] NOTIFY len=%u: ", millis(), (unsigned)n);
-  for (size_t i = 0; i < n && i < 64; i++) Serial.printf("%02X ", d[i]);
-  Serial.println();
-
-  lock();
-  Snapshot copy = snap;
-  unlock();
-  if (decode(d, n, copy)) {
-    lock();
-    snap.b[0] = copy.b[0];
-    snap.b[1] = copy.b[1];
-    snap.b[0].valid = copy.b[0].valid;
-    snap.b[1].valid = copy.b[1].valid;
-    lastData = millis();
-    unlock();
-  }
+// The module's advertised name is only a carriage return, so recognise it by its service
+// (0xFFE0) together with manufacturer data that starts FF FF.
+bool isModule(BLEAdvertisedDevice &d) {
+  if (!d.isAdvertisingService(BLEUUID(SVC_UUID))) return false;
+  if (!d.haveManufacturerData()) return false;
+  std::string m = d.getManufacturerData();
+  return m.size() >= 2 && (uint8_t)m[0] == 0xFF && (uint8_t)m[1] == 0xFF;
 }
 
-bool connectModule(NimBLEAdvertisedDevice &d) {
+bool connectModule(BLEAdvertisedDevice &d) {
   if (client) {
-    NimBLEDevice::deleteClient(client);
+    delete client;
     client = nullptr;
+    writeChr = nullptr;
   }
-  NimBLEClient *c = NimBLEDevice::createClient();
-  c->setClientCallbacks(&linkCb, false);
+  BLEClient *c = BLEDevice::createClient();
+  c->setClientCallbacks(&linkCb);
   if (!c->connect(&d)) {
-    NimBLEDevice::deleteClient(c);
+    delete c;
     return false;
   }
-  NimBLERemoteService *svc = c->getService(NimBLEUUID(SVC_UUID));
-  NimBLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(NimBLEUUID(NOTIFY_UUID)) : nullptr;
-  if (!ch || !ch->canNotify()) {
+  BLERemoteService *svc = c->getService(BLEUUID(SVC_UUID));
+  BLERemoteCharacteristic *wr = svc ? svc->getCharacteristic(BLEUUID(WRITE_UUID)) : nullptr;
+  BLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(BLEUUID(NOTIFY_UUID)) : nullptr;
+  if (!wr || !ch || !ch->canNotify()) {
     c->disconnect();
-    NimBLEDevice::deleteClient(c);
+    delete c;
     return false;
   }
-  ch->subscribe(true, [](NimBLERemoteCharacteristic *, uint8_t *d2, size_t n, bool) { onNotify(d2, n); });
+  ch->registerForNotify(onNotify);  // also writes the notification descriptor
+
   client = c;
+  writeChr = wr;
   linkedFlag = true;
-  char name[16];
-  sanitize(d.getName(), name, sizeof name);
+
+  // No usable name is advertised, so label the module with the tail of its address.
+  std::string addr = d.getAddress().toString();
+  char label[16];
+  snprintf(label, sizeof label, "GC2RB %s", addr.size() >= 8 ? addr.substr(addr.size() - 8).c_str() : "");
+  for (char *p = label; *p; p++)
+    if (*p == ':') *p = '-';
   lock();
-  strncpy(snap.module, name, sizeof(snap.module) - 1);
+  strncpy(snap.module, label, sizeof(snap.module) - 1);
   unlock();
-  Serial.printf("Module linked: %s\n", name);
+  Serial.printf("Module linked: %s\n", addr.c_str());
   return true;
 }
 
 void bleTask(void *) {
-  NimBLEDevice::init("cart-display");
-  NimBLEScan *scan = NimBLEDevice::getScan();
+  BLEDevice::init("cart-display");
+  BLEScan *scan = BLEDevice::getScan();
   scan->setActiveScan(true);
 
+  uint32_t lastPoll = 0;
+  bool pinged = false;
   for (;;) {
     if (client && !client->isConnected()) linkedFlag = false;
     if (!linkedFlag) {
-      NimBLEScanResults res = scan->start(4, false);
+      pinged = false;
+      BLEScanResults res = scan->start(4, false);
       for (int j = 0; j < res.getCount(); j++) {
-        NimBLEAdvertisedDevice d = res.getDevice(j);
-        if (isModule(d.getName()) && connectModule(d)) break;
+        BLEAdvertisedDevice d = res.getDevice(j);
+        if (isModule(d) && connectModule(d)) {
+          lastPoll = millis() - POLL_MS;  // poll right after the first ping
+          break;
+        }
       }
       scan->clearResults();
+    } else {
+      if (!pinged) {
+        vTaskDelay(pdMS_TO_TICKS(5000));  // the app waits about 5 s after subscribing
+        sendPing();
+        pinged = true;
+        vTaskDelay(pdMS_TO_TICKS(400));
+      }
+      if (linkedFlag && millis() - lastPoll >= POLL_MS) {
+        lastPoll = millis();
+        sendBlockRead(0x7654, 1, 0x37);  // system block (cross-check only)
+        vTaskDelay(pdMS_TO_TICKS(400));
+        sendBlockRead(0x75F8, 1, 0x52);  // battery 1
+        vTaskDelay(pdMS_TO_TICKS(400));
+        sendBlockRead(0x75F8, 2, 0x52);  // battery 2
+      }
     }
     lock();
     snap.linked = linkedFlag;
-    if (!linkedFlag) {
-      snap.b[0].valid = snap.b[1].valid = false;
-    }
+    if (!linkedFlag) snap.b[0].valid = snap.b[1].valid = false;
     unlock();
-    vTaskDelay(pdMS_TO_TICKS(linkedFlag ? 2000 : 500));
+    vTaskDelay(pdMS_TO_TICKS(linkedFlag ? 100 : 500));
   }
 }
 
@@ -126,13 +244,14 @@ void bleTask(void *) {
 
 void ble_start() {
   mtx = xSemaphoreCreateMutex();
-  xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(bleTask, "ble", 12288, nullptr, 1, nullptr, 0);
 }
 
 void ble_snapshot(Snapshot &out) {
   lock();
   out = snap;
-  if (millis() - lastData > STALE_MS) out.b[0].valid = out.b[1].valid = false;
+  for (int i = 0; i < 2; i++)
+    if (millis() - lastData[i] > STALE_MS) out.b[i].valid = false;
   unlock();
   out.demo = false;
 }

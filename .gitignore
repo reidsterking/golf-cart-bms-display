@@ -4,3 +4,8 @@
 sim/out/
 __pycache__/
 *.pyc
+
+# Raw Bluetooth captures contain unrelated traffic from the machine that recorded them
+*.pklg
+*.btsnoop
+btsnoop_hci.log

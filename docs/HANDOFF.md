@@ -14,7 +14,7 @@ Be direct and honest, challenge weak assumptions, rate ideas out of 10, say when
 - Live Bluetooth source (src/ble_source.cpp): connects to the one module, read-only, `decode()` is an empty stub. Default `cyd` build shows `--` and "no readings" alerts, never fake data. `cyd-demo` build shows simulated data labeled DEMO DATA.
 - Repo: github.com/reidsterking/golf-cart-bms-display (private), branch main.
 
-## The blocker: the module's protocol is unknown
+## (RESOLVED 2026-11-25, see docs/PROTOCOL.md) The blocker was: the module's protocol was unknown
 There is ONE Bluetooth module serving BOTH batteries. It advertises as `GC2RB48300087` (the name ends with a carriage return, 0x0D), address 10:55:44:36:40:49, advertising service 0xFFE0 and manufacturer data `FF FF 10 55 44 36 40 49`. The name suggests 48 V, 30 Ah, serial 0087 (an inference).
 
 GATT as read from the module:
@@ -96,3 +96,9 @@ All of these were run with Epoch Pro connected to the clone while the module was
 - Also ruled out earlier: advertisement (now an exact copy), MTU (131 on the module link), subscription success.
 - The app sends frames 1 and 2 only on a first connection and frames 3 to 8 every time; it resends about 4.5 s after connecting when nothing comes back.
 - Remaining ideas: (a) iPhone capture of the app talking directly to the module (PacketLogger, "New iOS Trace", Apple Bluetooth logging profile), best odds; (b) a random own-address on the board (the Mac connects with a random address, the board with its public one), low odds; (c) Android HCI snoop.
+
+## Resolution (2026-11-25)
+- Protocol decoded from a PacketLogger capture of Epoch Pro on the Mac (the Mac Bluetooth logging profile works). See docs/PROTOCOL.md and tools/bms_decode.py.
+- The relay never got replies because the module ignores NimBLE as a central (same bytes, same link parameters, silent), while the Arduino core's Bluedroid stack and the Mac both get replies. The dashboard (`src/ble_source.cpp`) now uses Bluedroid with the `huge_app.csv` partition. Proxy and probe tools still use NimBLE and cannot talk to the module.
+- `tools/mac_poll.py` polls the module from the Mac with bleak. `tools/probe_bd/` is the Bluedroid test.
+- Still to do: replace placeholder thresholds in src/alerts.cpp with real limits, check the display on the cart, review unknown fields (alarm flags), reconnect behaviour over days, and remove the Bluetooth logging profile from the Mac (it logs private Bluetooth data and removes itself after 3 days).

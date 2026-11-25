@@ -7,10 +7,10 @@ One Bluetooth module (advertises as `GC2RB<number>`) serves both batteries.
 
 | Part | State |
 | --- | --- |
-| Dashboard UI (overview, power graph, alerts) | Built, verified in the desktop renderer and compiles for the board. Not yet run on hardware. |
+| Dashboard UI (overview, power graph, alerts) | Built, verified in the desktop renderer and compiles for the board. Live data reaches it over Bluetooth (checked on the serial log); the screen itself still needs a visual check on the cart. |
 | Alert engine (debounced, hysteresis) | Built, placeholder thresholds |
-| Bluetooth link to the module | Built (read-only). Not yet run on hardware inside the dashboard. |
-| Decoding battery readings | Blocked: the module only answers after the official app sends a request, and that request is not known yet. The default build therefore shows `--` and "no readings" alerts, never fake numbers. |
+| Bluetooth link to the module | Working. Uses the Arduino core's Bluetooth stack (Bluedroid); the module ignores NimBLE. Sends only read requests. |
+| Decoding battery readings | Working for both batteries (serial, volts, amps, SOC, temperature, capacity). See `docs/PROTOCOL.md`. Alert thresholds are still placeholders. |
 
 ## Environments
 
