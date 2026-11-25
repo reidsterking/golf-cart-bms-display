@@ -201,9 +201,9 @@ static bool connectReal() {
     for (int i2 = 1; i2 <= NCHAR; i2++) {
       rc[i2] = svc->getCharacteristic(NimBLEUUID((uint16_t)(SVC_UUID + i2)));
       if (!rc[i2]) continue;
-      Serial.printf("  ffe%d props: read=%d write=%d writeNR=%d notify=%d indicate=%d\n", i2, (int)rc[i2]->canRead(),
-                    (int)rc[i2]->canWrite(), (int)rc[i2]->canWriteNoResponse(), (int)rc[i2]->canNotify(),
-                    (int)rc[i2]->canIndicate());
+      Serial.printf("  ffe%d handle=0x%04x props: read=%d write=%d writeNR=%d notify=%d indicate=%d\n", i2,
+                    (unsigned)rc[i2]->getHandle(), (int)rc[i2]->canRead(), (int)rc[i2]->canWrite(),
+                    (int)rc[i2]->canWriteNoResponse(), (int)rc[i2]->canNotify(), (int)rc[i2]->canIndicate());
       // List descriptors (CCCD, user description ...). Reading them is harmless.
       for (auto *ds : *rc[i2]->getDescriptors(true)) {
         Serial.printf("    ffe%d descriptor %s", i2, ds->getUUID().toString().c_str());

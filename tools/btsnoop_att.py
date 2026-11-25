@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Read an Android Bluetooth HCI snoop log (btsnoop_hci.log) and print the GATT traffic.
+"""Read a Bluetooth HCI capture and print the GATT traffic.
 
-Standard library only (works with the Python 3.9 that ships with macOS).
+Accepts an Android snoop log (btsnoop_hci.log) or an Apple PacketLogger file (.pklg,
+for example from File > New iOS Trace). Standard library only (works with the Python
+3.9 that ships with macOS).
 
     python3 tools/btsnoop_att.py btsnoop_hci.log
+    python3 tools/btsnoop_att.py trace.pklg --names 0x0010=ffe1,0x0016=ffe4
+
+Without service discovery in the capture, handles show as "?"; --names maps them.
 
 Prints, in time order:
   WRITE  app -> module   (write request / write command)
@@ -22,15 +27,49 @@ OPCODES = {
 }
 
 
-def records(data):
-    if data[:8] != b"btsnoop\x00":
-        sys.exit("Not a btsnoop file (missing 'btsnoop' header).")
+def records_btsnoop(data):
     pos = 16
     while pos + 24 <= len(data):
         orig, incl, flags, drops, ts = struct.unpack(">IIIIq", data[pos:pos + 24])
         pos += 24
         yield flags, ts, data[pos:pos + incl]
         pos += incl
+
+
+def records_pklg(data):
+    """Apple PacketLogger (.pklg) from PacketLogger or an iOS trace.
+
+    Each record: length(4) | seconds(4) | microseconds(4) | type(1) | payload, where length
+    covers everything after itself. Byte order differs between versions, so it is detected.
+    Type 0x02 is ACL sent by the host, 0x03 is ACL received. ACL payloads have no H4 byte.
+    """
+    for order in (">", "<"):
+        ok, pos, n = True, 0, 0
+        while pos + 13 <= len(data) and n < 50:
+            (ln,) = struct.unpack(order + "I", data[pos:pos + 4])
+            if ln < 9 or ln > 70000:
+                ok = False
+                break
+            pos += 4 + ln
+            n += 1
+        if ok and n:
+            break
+    else:
+        sys.exit("Could not parse this file as a PacketLogger trace.")
+    pos = 0
+    while pos + 13 <= len(data):
+        ln, secs, usecs = struct.unpack(order + "III", data[pos:pos + 12])
+        typ = data[pos + 12]
+        payload = data[pos + 13:pos + 4 + ln]
+        pos += 4 + ln
+        if typ in (0x02, 0x03):
+            yield (0 if typ == 0x02 else 1), secs * 1_000_000 + usecs, b"\x02" + payload
+
+
+def records(data):
+    if data[:8] == b"btsnoop\x00":
+        return records_btsnoop(data)
+    return records_pklg(data)
 
 
 def uuid_str(b):
@@ -43,10 +82,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
     ap.add_argument("--uuid", help="only show characteristics whose UUID contains this text")
+    ap.add_argument("--names", help="handle=name pairs, e.g. 0x0010=ffe1,0x0016=ffe4")
     args = ap.parse_args()
     data = open(args.file, "rb").read()
 
     handle_uuid = {}
+    for pair in (args.names or "").split(","):
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            handle_uuid[int(k, 0)] = v.strip().lower()
     partial = {}  # connection handle -> (expected_len, bytearray)
     t0 = None
     out = []
