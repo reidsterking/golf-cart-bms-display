@@ -101,6 +101,70 @@ int main() {
   int real3 = hist_resample(idle, 20, out3, 150, 2000, 40000);
   expect("sparse records fill the graph", real3 == 150 || real3 > 140);
 
+  // ---- Drive tracker on a real drive recorded from the cart (sim/fixtures/drive_real.bin).
+  // Reference numbers come from tools/bms_log.py (a separate Python implementation of the same
+  // rules) run over the same file: 171 Wh in 5.3 min, peak 10.98 kW, SOC 76.5 to 70.5,
+  // 81% of the energy above 3 kW, voltage sag 3.66 V at 226 A.
+  {
+    FILE *f = fopen("sim/fixtures/drive_real.bin", "rb");
+    expect("real drive file opens (run from the project folder)", f != nullptr);
+    if (f) {
+      uint8_t h[HIST_HDR_SIZE];
+      expect("real file header", fread(h, 1, sizeof h, f) == sizeof h && hist_check_header(h));
+      DriveTracker tr;
+      uint8_t b[HIST_REC_SIZE];
+      int n = 0;
+      while (fread(b, 1, sizeof b, f) == sizeof b) {
+        HistRec r;
+        if (hist_unpack(b, r)) {
+          tr.feed(r);
+          n++;
+        }
+      }
+      fclose(f);
+      tr.finish();
+      expect("all 125 records are readable", n == 125);
+      DriveSummary d;
+      drive_summary(tr, d);
+      printf("     real drive: %.1f Wh, %.1f min, peak %.2f kW, soc %.1f>%.1f, hard %.0f%%, sag %.2f V at %.0f A, %.0f C\n", d.wh,
+             d.minutes, d.peakKw, d.socStart, d.socEnd, d.hardShare * 100, d.sagV, d.sagA, d.maxTempC);
+      expect("a finished drive is found", d.valid && !d.live);
+      expect("energy matches the reference (within 3 Wh)", d.wh > 168 && d.wh < 174);
+      expect("peak power matches", d.peakKw > 10.9 && d.peakKw < 11.1);
+      expect("soc start and end match", d.socStart > 76 && d.socStart < 77 && d.socEnd > 70 && d.socEnd < 71);
+      expect("hard accel share matches (within 2 points)", d.hardShare > 0.79 && d.hardShare < 0.83);
+      expect("sag matches", d.sagV > 3.5 && d.sagV < 3.8 && d.sagA > 215 && d.sagA < 235);
+    }
+  }
+
+  // Drive segmentation with synthetic records: two drives 20 min apart, then charging.
+  {
+    DriveTracker tr;
+    HistRec r;
+    uint32_t t = 0;
+    auto feed = [&](float a, bool chg) {
+      hist_make(r, snap(a, a), chg, t);
+      tr.feed(r);
+      t += 2000;
+    };
+    for (int k = 0; k < 10; k++) feed(0.1f, false);     // parked
+    for (int k = 0; k < 60; k++) feed(30.0f, false);    // drive 1: 2 min, 3.2 kW
+    DriveSummary d;
+    drive_summary(tr, d);
+    expect("a drive in progress shows as live after a minute", d.valid && d.live);
+    for (int k = 0; k < 400; k++) feed(0.1f, false);    // 13 min idle, drive 1 ends
+    for (int k = 0; k < 20; k++) feed(25.0f, false);    // 40 s of driving: too short to count
+    drive_summary(tr, d);
+    expect("a short blip does not replace the last drive", d.valid && !d.live && d.wh > 100);
+    float firstWh = d.wh;
+    for (int k = 0; k < 400; k++) feed(0.1f, false);
+    for (int k = 0; k < 90; k++) feed(50.0f, false);    // drive 2: 3 min, harder
+    for (int k = 0; k < 10; k++) feed(-8.0f, true);     // charger plugged in ends it
+    drive_summary(tr, d);
+    expect("a second drive becomes the last drive", d.valid && !d.live && d.wh > firstWh && d.peakKw > 5);
+    expect("charging does not create a drive", !tr.inDrive);
+  }
+
   printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
   return failures ? 1 : 0;
 }

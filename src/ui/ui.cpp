@@ -18,7 +18,7 @@ const int BAR_H = 28, DOT_H = 24, PAGE_Y = BAR_H, PAGE_H = H - BAR_H - DOT_H;
 const int HIST = 150;
 const int MAX_ALERT_ROWS = 6;
 const int MAX_IDS = 16;
-const int NPAGES = 3;
+const int NPAGES = 4;
 
 // Charging detection runs on the 2 s update rate: 3 updates in to switch to the
 // charging screen, 8 updates out to leave it.
@@ -49,6 +49,13 @@ struct Charging {
   lv_obj_t *barTitle[2], *barPct[2], *bar[2];
   lv_obj_t *onCharger, *volts, *kw;
 } ch;
+
+// Drive page: summary of the drive in progress, or the last one
+struct DrivePage {
+  lv_obj_t *content, *empty, *emptySub;
+  lv_obj_t *title, *dur, *wh, *soc;
+  lv_obj_t *peak, *hard, *sag, *sagSub, *temp;
+} dr;
 
 lv_obj_t *pages[NPAGES], *pageDot[NPAGES];
 lv_obj_t *titleLbl, *bleIcon, *bleText, *chip, *chipLabel;
@@ -336,6 +343,36 @@ void buildPower(lv_obj_t *page) {
   lbl(page, 12, 130, F_XS, MUTED, "0");
 }
 
+// A small card with a caption, a value and an optional note on the right.
+lv_obj_t *statCard(lv_obj_t *p, int x, int y, const char *cap, lv_obj_t **val, lv_obj_t **note) {
+  lv_obj_t *c = box(p, x, y, 151, 52, CARD, 10);
+  lbl(c, 10, 5, F_XS, MUTED, cap);
+  *val = lbl(c, 10, 21, F_LG, TXT, "--");
+  if (note) *note = lblBox(c, 72, 27, 72, LV_TEXT_ALIGN_RIGHT, F_XS, MUTED, "");
+  return c;
+}
+
+void buildDrive(lv_obj_t *page) {
+  dr.content = box(page, 0, 0, W, PAGE_H, BG, 0);
+  dr.title = lbl(dr.content, 12, 5, F_XS, MUTED, "LAST DRIVE");
+  dr.dur = lblBox(dr.content, 160, 5, 148, LV_TEXT_ALIGN_RIGHT, F_XS, MUTED, "");
+  dr.wh = lbl(dr.content, 12, 20, F_XL, TXT, "--");
+  dr.soc = lblBox(dr.content, 140, 24, 168, LV_TEXT_ALIGN_RIGHT, F_LG, TXT, "--");
+  lbl(dr.content, 12, 50, F_XS, MUTED, "energy used");
+  lblBox(dr.content, 140, 50, 168, LV_TEXT_ALIGN_RIGHT, F_XS, MUTED, "battery charge");
+  statCard(dr.content, 6, 68, "PEAK POWER", &dr.peak, nullptr);
+  statCard(dr.content, 163, 68, "ENERGY ABOVE 3 KW", &dr.hard, nullptr);
+  statCard(dr.content, 6, 124, "VOLTAGE SAG", &dr.sag, &dr.sagSub);
+  statCard(dr.content, 163, 124, "HOTTEST BATTERY", &dr.temp, nullptr);
+
+  dr.empty = lbl(page, 0, 0, F_MD, MUTED, "No drive recorded yet");
+  lv_obj_align(dr.empty, LV_ALIGN_CENTER, 0, -14);
+  dr.emptySub = lbl(page, 0, 0, F_SM, MUTED, "");
+  lv_obj_set_style_text_align(dr.emptySub, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(dr.emptySub, 280);
+  lv_obj_align(dr.emptySub, LV_ALIGN_CENTER, 0, 14);
+}
+
 void buildAlerts(lv_obj_t *page) {
   for (int i = 0; i < MAX_ALERT_ROWS; i++) {
     alertRow[i] = box(page, 6, 4 + i * 30, 308, 27, CARD, 8);
@@ -406,6 +443,7 @@ void ui_init() {
   buildGlance(pages[PAGE_OVERVIEW]);
   buildCharging(pages[PAGE_OVERVIEW]);
   buildPower(pages[PAGE_POWER]);
+  buildDrive(pages[PAGE_DRIVE]);
   buildAlerts(pages[PAGE_ALERTS]);
   buildDots(scr);
   showMode();
@@ -587,6 +625,46 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     setColor(pwrBig, totW < -50 ? CHG : TXT);
     snprintf(buf, sizeof buf, "%.1f A total    peak %.1f kW", totA, peak / 10.0f);
     lv_label_set_text(pwrSub, buf);
+  }
+
+  // ---- Drive page
+  const DriveSummary &d = s.drive;
+  if (d.valid) {
+    lv_obj_clear_flag(dr.content, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(dr.empty, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(dr.emptySub, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(dr.title, d.live ? "THIS DRIVE" : "LAST DRIVE");
+    setColor(dr.title, d.live ? ACCENT : MUTED);
+    int mins = (int)lroundf(d.minutes);
+    if (mins < 60) snprintf(buf, sizeof buf, "%d min", mins);
+    else snprintf(buf, sizeof buf, "%d h %02d min", mins / 60, mins % 60);
+    lv_label_set_text(dr.dur, buf);
+    snprintf(buf, sizeof buf, "%.0f Wh", d.wh);
+    lv_label_set_text(dr.wh, buf);
+    snprintf(buf, sizeof buf, "%d " LV_SYMBOL_RIGHT " %d%%", (int)lroundf(d.socStart), (int)lroundf(d.socEnd));
+    lv_label_set_text(dr.soc, buf);
+    snprintf(buf, sizeof buf, "%.1f kW", d.peakKw);
+    lv_label_set_text(dr.peak, buf);
+    snprintf(buf, sizeof buf, "%.0f%%", d.hardShare * 100.0f);
+    lv_label_set_text(dr.hard, buf);
+    if (d.sagA > 0) {
+      snprintf(buf, sizeof buf, "%.1f V", d.sagV);
+      lv_label_set_text(dr.sag, buf);
+      snprintf(buf, sizeof buf, "at %.0f A", d.sagA);
+      lv_label_set_text(dr.sagSub, buf);
+    } else {
+      lv_label_set_text(dr.sag, "--");
+      lv_label_set_text(dr.sagSub, "");
+    }
+    snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(d.maxTempC));
+    lv_label_set_text(dr.temp, buf);
+    setColor(dr.temp, tempColor(d.maxTempC));
+  } else {
+    lv_obj_add_flag(dr.content, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(dr.empty, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(dr.emptySub, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(dr.emptySub, s.sdState == 2 ? "No SD card: drives are not saved"
+                                                   : (s.demo ? "demo data has no history" : "Drive for a minute and the summary appears here"));
   }
 
   // ---- Alerts: detect new or worsened alerts, jump to the alerts page for them

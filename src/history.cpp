@@ -100,6 +100,42 @@ static int loadTail(uint32_t n, int16_t *out, int slots) {
   return pts;
 }
 
+// Replays one session file through a drive tracker. Streams the file in chunks, so even a long
+// session needs almost no memory. Returns true if it contained a drive worth showing.
+static bool loadDrives(uint32_t n, DriveTracker &t) {
+  char path[40];
+  fileName(n, path, sizeof path);
+  File f = SD.open(path, FILE_READ);
+  if (!f) return false;
+  const size_t CHUNK = 32;
+  const int MAX_RECORDS = 20000;  // about 11 hours of driving; older parts are skipped
+  size_t size = f.size();
+  int total = size > HIST_HDR_SIZE ? (int)((size - HIST_HDR_SIZE) / HIST_REC_SIZE) : 0;
+  uint8_t *buf = (uint8_t *)malloc(CHUNK * HIST_REC_SIZE);
+  if (!buf || total == 0) {
+    free(buf);
+    f.close();
+    return false;
+  }
+  int skip = total > MAX_RECORDS ? total - MAX_RECORDS : 0;
+  f.seek(HIST_HDR_SIZE + (size_t)skip * HIST_REC_SIZE);
+  for (int left = total - skip; left > 0;) {
+    size_t want = left < (int)CHUNK ? left : CHUNK;
+    size_t got = f.read(buf, want * HIST_REC_SIZE) / HIST_REC_SIZE;
+    if (got == 0) break;
+    for (size_t i = 0; i < got; i++) {
+      HistRec r;
+      if (hist_unpack(buf + i * HIST_REC_SIZE, r)) t.feed(r);
+    }
+    left -= (int)got;
+  }
+  free(buf);
+  f.close();
+  t.finish();
+  return t.haveLast;
+}
+
+static DriveTracker tracker;  // fed with every record that is logged
 static int preloadPoints = 0;
 static int16_t preload[150];
 static int preloadSlots = 0;
@@ -166,6 +202,16 @@ void history_begin() {
       }
     }
     heapMark("preload read");
+    // The last drive for the Drive page: newest earlier session that had one.
+    for (int k = 0; k < PRELOAD_FILES && (uint32_t)k < top; k++) {
+      DriveTracker t;
+      if (loadDrives(top - k, t)) {
+        tracker.last = t.last;
+        tracker.haveLast = true;
+        Serial.printf("history: last drive is from session %lu, %.0f Wh\n", (unsigned long)(top - k), t.last.wh);
+        break;
+      }
+    }
     session = top + 1;
     if (openNewFile()) {
       heapMark("file open");
@@ -199,7 +245,10 @@ void history_log(const Snapshot &s, bool charging, uint32_t nowMs) {
   lastLog = nowMs;
   HistRec r;
   hist_make(r, s, charging, nowMs);
+  tracker.feed(r);
   xQueueSend(queue, &r, 0);  // a full queue drops the record rather than stalling the display
 }
+
+void history_drive(DriveSummary &out) { drive_summary(tracker, out); }
 
 uint8_t history_state() { return state; }

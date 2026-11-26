@@ -18,4 +18,6 @@ void history_begin();  // mounts the card, reads the previous drive, starts a ne
 int history_preload(int16_t *out, int slots);
 // Call about every 2 s with fresh data. Decides by itself whether a record is due.
 void history_log(const Snapshot &s, bool charging, uint32_t nowMs);
+// The drive in progress (once it has lasted a minute) or the last finished one, from the log.
+void history_drive(DriveSummary &out);
 uint8_t history_state();

@@ -111,6 +111,7 @@ void loop() {
     ble_snapshot(snap);   // real batteries only
     snap.sdState = history_state();
     history_log(snap, ui_charging(), now);
+    history_drive(snap.drive);
 #endif
     alerts_eval(snap, alerts, now);
     ui_update(snap, alerts);

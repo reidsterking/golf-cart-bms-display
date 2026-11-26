@@ -63,6 +63,67 @@ def watts(r):
     return sum(r["v"][i] * r["a"][i] for i in range(2) if r["valid"][i])
 
 
+DRIVE_ACTIVE_A = 1.0
+DRIVE_END_IDLE_S = 600
+DRIVE_MIN_ACTIVE_S = 60.0
+DRIVE_HARD_W = 3000.0
+
+
+def drives(recs):
+    """Splits a session into drives with the same rules as src/history_core.cpp, so this table
+    matches the Drive page on the display. A drive starts at 1 A or more of total discharge and
+    ends after 10 minutes without that, or when charging starts. Each reading is held until the
+    next one (the module only updates every 5 s)."""
+    out, cur, prev, rest_v = [], None, None, None
+
+    def close():
+        nonlocal cur
+        if cur and cur["active_s"] >= DRIVE_MIN_ACTIVE_S and cur["wh"] >= 5.0:
+            out.append(cur)
+        cur = None
+
+    for r in recs:
+        if not any(r["valid"]):
+            continue
+        amps = sum(r["a"][i] for i in range(2) if r["valid"][i])
+        volts = sum(r["v"][i] for i in range(2) if r["valid"][i]) / sum(r["valid"])
+        soc = sum(r["soc"][i] for i in range(2) if r["valid"][i]) / sum(r["valid"])
+        temp = max(r["temp"][i] for i in range(2) if r["valid"][i])
+        w = watts(r)
+        active = amps >= DRIVE_ACTIVE_A and not r["charging"]
+        dt = (r["t"] - prev["t"]) if prev and r["t"] > prev["t"] else 0
+        if r["charging"]:
+            close()
+        else:
+            if cur and not active and r["t"] - cur["last_active"] > DRIVE_END_IDLE_S:
+                close()
+            if cur is None and active:
+                cur = dict(start=r["t"], last_active=r["t"], wh=0.0, hard_wh=0.0, peak_w=0.0, active_s=0.0,
+                           soc_start=soc, soc_end=soc, max_temp=-100, sag_v=0.0, sag_a=0.0)
+        if cur:
+            if 0 < dt <= 120:
+                held = watts(prev)
+                if held > 0:
+                    cur["wh"] += held * dt / 3600
+                    if held >= DRIVE_HARD_W:
+                        cur["hard_wh"] += held * dt / 3600
+                if active:
+                    cur["active_s"] += dt
+            cur["peak_w"] = max(cur["peak_w"], w)
+            cur["soc_end"] = soc
+            cur["max_temp"] = max(cur["max_temp"], temp)
+            if active:
+                cur["last_active"] = r["t"]
+            if rest_v is not None and amps > cur["sag_a"]:
+                cur["sag_a"] = amps
+                cur["sag_v"] = max(0.0, rest_v - volts)
+        if not active and not r["charging"] and -DRIVE_ACTIVE_A < amps < DRIVE_ACTIVE_A:
+            rest_v = volts
+        prev = r
+    close()
+    return out
+
+
 def summarize(session, recs, bad):
     if not recs:
         return None
@@ -119,6 +180,12 @@ def main():
         print(f"{s['session']:>7}  {s['when']:<20} {s['minutes']:>6.1f} {s['records']:>6} "
               f"{s['soc_start']:>6.1f}>{s['soc_end']:<6.1f} {s['wh_out']:>8.0f} {s['wh_in']:>8.0f} {s['peak_kw']:>8.2f} "
               f"{s['max_temp_c'] if s['max_temp_c'] is not None else '':>6}" + (f"  ({bad} damaged records skipped)" if bad else ""))
+        for k, d in enumerate(drives(recs), 1):
+            share = 100 * d["hard_wh"] / d["wh"] if d["wh"] else 0
+            print(f"           drive {k}: {(d['last_active'] - d['start']) / 60:.1f} min, {d['wh']:.0f} Wh, "
+                  f"SOC {d['soc_start']:.1f}>{d['soc_end']:.1f}, peak {d['peak_w'] / 1000:.2f} kW, "
+                  f"{share:.0f}% of energy above 3 kW, sag {d['sag_v']:.2f} V at {d['sag_a']:.0f} A, "
+                  f"hottest {d['max_temp']} C")
         if writer:
             for r in recs:
                 writer.writerow([r["session"], r["t"], r["epoch"] or "", int(r["charging"]),

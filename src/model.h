@@ -15,12 +15,26 @@ struct Battery {
   float capacityAh = 30;  // placeholder until read from the module
 };
 
+// Summary of one drive, for the Drive page. Filled from the history log, never simulated.
+struct DriveSummary {
+  bool valid = false;    // there is a drive to show
+  bool live = false;     // this drive is still going; otherwise it is the last finished one
+  float wh = 0;          // energy used
+  float minutes = 0;     // from the first to the last moment of driving
+  float socStart = 0, socEnd = 0;  // percent
+  float peakKw = 0;
+  float hardShare = 0;   // 0..1, share of the energy used while drawing 3 kW or more
+  float sagV = 0, sagA = 0;        // voltage drop from rest at the highest current seen
+  float maxTempC = 0;
+};
+
 // One Bluetooth module serves both batteries.
 struct Snapshot {
   Battery b[2];
   bool linked = false;     // Bluetooth connection to the module is up
   char module[16] = {0};   // module name, e.g. "GC2RB48300087"
   bool demo = false;       // true only for the simulator build
+  DriveSummary drive;      // from the history log; stays empty until a drive has been recorded
   uint8_t sdState = 0;     // history card: 0 not used, 1 saving, 2 problem (no card or write failed)
 };
 

@@ -20,6 +20,9 @@ flushed as it goes, so a power cut loses a couple of seconds at most. At boot th
 pre-filled with the end of the previous drive, with a gap where the display was off. A missing or
 failing card raises an info alert. Demo builds never touch the card.
 
+The Drive page uses the same drive rules as `tools/bms_log.py` (a drive starts at 1 A of discharge
+and ends after 10 minutes without it, or when charging starts), so the numbers match on both.
+
 Read it on the Mac:
 
 ```
@@ -50,7 +53,7 @@ pio run -e native && mkdir -p sim/out && .pio/build/native/program sim/out && py
 ## Layout
 
 - `src/model.h` data model; the only thing the UI depends on
-- `src/ui/` LVGL dashboard. Screens: Glance (driving and idle), Charging (replaces Glance automatically while charging), Power graph, Alerts. Swipe, or tap the left or right half of the dot strip, to change page. Screenshots in `docs/screens/`.
+- `src/ui/` LVGL dashboard. Screens: Glance (driving and idle), Charging (replaces Glance automatically while charging), Power graph, Drive (energy used, peak power, share of energy above 3 kW, voltage sag and hottest battery for the drive in progress or the last one, from the SD card history), Alerts. Swipe, or tap the left or right half of the dot strip, to change page. Screenshots in `docs/screens/`.
 - `src/alerts.cpp` alert rules
 - `src/sim_source.cpp` simulated data, to be replaced by the Bluetooth source
 - `src/ble_source.cpp` live source: one link to the module, decoder still a stub

@@ -51,3 +51,40 @@ float hist_watts(const HistRec &r);
 // one at the time of the final record, in tenths of a kW. A slot with no record within
 // `maxHoldMs` before it is HIST_NONE. Returns how many slots hold real values.
 int hist_resample(const HistRec *recs, int n, int16_t *out, int slots, uint32_t slotMs, uint32_t maxHoldMs);
+
+// ---- Drives ----------------------------------------------------------------------------
+// A drive starts when the batteries start discharging (1 A or more in total) and ends after
+// 10 minutes without that, or when charging starts. The tracker is fed the same records that
+// go on the card, in time order, so it gives the same answer live and when replayed at boot.
+const float DRIVE_ACTIVE_A = 1.0f;
+const uint32_t DRIVE_END_IDLE_S = 600;
+const float DRIVE_MIN_ACTIVE_S = 60.0f;  // shorter than this is not worth showing
+const float DRIVE_HARD_W = 3000.0f;
+
+struct DriveStats {
+  uint32_t startMs = 0, lastActiveMs = 0;
+  float wh = 0, hardWh = 0, peakW = 0, activeSec = 0;
+  float socStart = 0, socEnd = 0, maxTempC = -100;
+  float sagV = 0, sagA = 0;
+};
+
+struct DriveTracker {
+  DriveStats cur;
+  bool inDrive = false;
+  DriveStats last;       // newest finished drive that was long enough to matter
+  bool haveLast = false;
+
+  void feed(const HistRec &r);
+  void finish();  // closes the drive in progress, for the end of a file
+
+ private:
+  bool havePrev = false;
+  HistRec prev;
+  float restV = 0;
+  bool haveRest = false;
+  void close();
+};
+
+// What the Drive page should show: the drive in progress once it has lasted a minute,
+// otherwise the last finished one. `valid` is false when there is neither.
+void drive_summary(const DriveTracker &t, DriveSummary &out);

@@ -6,6 +6,7 @@
 //  - OVERVIEW: the Glance screen while driving or idle, replaced automatically by
 //    the Charging screen while the cart is charging
 //  - POWER: kW graph for the last 5 minutes
+//  - DRIVE: summary of the drive in progress, or the last one, from the SD card history
 //  - ALERTS: active alerts
 //
 // Behavior:
@@ -16,7 +17,7 @@
 #pragma once
 #include "../model.h"
 
-enum UiPage { PAGE_OVERVIEW = 0, PAGE_POWER = 1, PAGE_ALERTS = 2 };
+enum UiPage { PAGE_OVERVIEW = 0, PAGE_POWER = 1, PAGE_DRIVE = 2, PAGE_ALERTS = 3 };
 
 void ui_init();
 // Call at about 0.5 Hz (every 2 s) with fresh data. Each call adds one point to the

@@ -131,3 +131,124 @@ int hist_resample(const HistRec *recs, int n, int16_t *out, int slots, uint32_t 
   }
   return real;
 }
+
+namespace {
+float meanSoc(const HistRec &r) {
+  float sum = 0;
+  int n = 0;
+  for (int i = 0; i < 2; i++)
+    if (r.flags & (i ? HF_VALID1 : HF_VALID0)) {
+      sum += r.soc[i] / 10.0f;
+      n++;
+    }
+  return n ? sum / n : 0;
+}
+float meanVolts(const HistRec &r) {
+  float sum = 0;
+  int n = 0;
+  for (int i = 0; i < 2; i++)
+    if (r.flags & (i ? HF_VALID1 : HF_VALID0)) {
+      sum += r.volts[i] / 100.0f;
+      n++;
+    }
+  return n ? sum / n : 0;
+}
+float maxTemp(const HistRec &r) {
+  float m = -100;
+  for (int i = 0; i < 2; i++)
+    if ((r.flags & (i ? HF_VALID1 : HF_VALID0)) && r.tempC[i] > m) m = r.tempC[i];
+  return m;
+}
+float totalAmps(const HistRec &r) {
+  float a = 0;
+  for (int i = 0; i < 2; i++)
+    if (r.flags & (i ? HF_VALID1 : HF_VALID0)) a += r.amps[i] / 10.0f;
+  return a;
+}
+}  // namespace
+
+void DriveTracker::close() {
+  if (inDrive && cur.activeSec >= DRIVE_MIN_ACTIVE_S && cur.wh >= 5.0f) {
+    last = cur;
+    haveLast = true;
+  }
+  inDrive = false;
+}
+
+void DriveTracker::finish() {
+  close();
+  havePrev = false;
+}
+
+void DriveTracker::feed(const HistRec &r) {
+  if (!(r.flags & (HF_VALID0 | HF_VALID1))) return;
+  float amps = totalAmps(r), w = hist_watts(r), volts = meanVolts(r);
+  bool charging = (r.flags & HF_CHARGING) != 0;
+  bool active = amps >= DRIVE_ACTIVE_A && !charging;
+  // Time since the previous record. A long hole (no readings) is not integrated across.
+  float dt = havePrev && r.tMs > prev.tMs ? (r.tMs - prev.tMs) / 1000.0f : 0;
+  bool contiguous = dt > 0 && dt <= 120;
+
+  if (charging) {
+    close();
+  } else {
+    if (inDrive && !active && (r.tMs - cur.lastActiveMs) / 1000 > DRIVE_END_IDLE_S) close();
+    if (!inDrive && active) {
+      cur = DriveStats();
+      cur.startMs = cur.lastActiveMs = r.tMs;
+      cur.socStart = meanSoc(r);
+      inDrive = true;
+    }
+  }
+
+  if (inDrive) {
+    if (contiguous) {
+      // The module only updates every 5 s, so each reading is held until the next one arrives.
+      float wHeld = hist_watts(prev);
+      if (wHeld > 0) {
+        cur.wh += wHeld * dt / 3600.0f;
+        if (wHeld >= DRIVE_HARD_W) cur.hardWh += wHeld * dt / 3600.0f;
+      }
+      if (active) cur.activeSec += dt;
+    }
+    if (w > cur.peakW) cur.peakW = w;
+    cur.socEnd = meanSoc(r);
+    float t = maxTemp(r);
+    if (t > cur.maxTempC) cur.maxTempC = t;
+    if (active) cur.lastActiveMs = r.tMs;
+    if (haveRest && amps > cur.sagA) {
+      cur.sagA = amps;
+      cur.sagV = restV > volts ? restV - volts : 0;
+    }
+  }
+
+  // Resting voltage is the last reading taken while nothing was drawn.
+  if (!active && !charging && amps > -DRIVE_ACTIVE_A && amps < DRIVE_ACTIVE_A) {
+    restV = volts;
+    haveRest = true;
+  }
+  prev = r;
+  havePrev = true;
+}
+
+void drive_summary(const DriveTracker &t, DriveSummary &out) {
+  out = DriveSummary();
+  const DriveStats *d = nullptr;
+  if (t.inDrive && t.cur.activeSec >= DRIVE_MIN_ACTIVE_S) {
+    d = &t.cur;
+    out.live = true;
+  } else if (t.haveLast) {
+    d = &t.last;
+  }
+  if (!d) return;
+  out.valid = true;
+  out.wh = d->wh;
+  out.minutes = (d->lastActiveMs - d->startMs) / 60000.0f;
+  out.socStart = d->socStart;
+  out.socEnd = d->socEnd;
+  out.peakKw = d->peakW / 1000.0f;
+  out.hardShare = d->wh > 0 ? d->hardWh / d->wh : 0;
+  out.sagV = d->sagV;
+  out.sagA = d->sagA;
+  out.maxTempC = d->maxTempC;
+}

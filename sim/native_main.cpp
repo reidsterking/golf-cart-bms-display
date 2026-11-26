@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
   ui_init();
 
   const char *names[] = {"driving", "charging", "alarm", "offline", "realnow", "notfound", "charging_mid", "idle"};
-  const char *pages[] = {"overview", "power", "alerts"};
+  const char *pages[] = {"overview", "power", "drive", "alerts"};
   uint32_t now = 1000;
   for (int sc = 0; sc < 8; sc++) {
     Snapshot s;
@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
            ui_page(), (int)ui_charging());
     settle();
     dump(out + "/" + names[sc] + "_auto.ppm");
-    for (int p = 0; p < 3; p++) {
+    for (int p = 0; p < 4; p++) {
       ui_goto(p);
       ui_update(s, al);
       settle();
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
       printf("   alerts cleared while on the alerts page -> page %d (expect 0)\n", ui_page());
       ui_goto(PAGE_ALERTS);
       ui_update(s, cleared);
-      printf("   opening the alerts page with nothing active stays -> page %d (expect 2)\n", ui_page());
+      printf("   opening the alerts page with nothing active stays -> page %d (expect 3)\n", ui_page());
     }
   }
   return 0;
