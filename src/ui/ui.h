@@ -22,6 +22,9 @@ void ui_init();
 // Call at about 0.5 Hz (every 2 s) with fresh data. Each call adds one point to the
 // power graph; the charging detection and time estimates assume that rate.
 void ui_update(const Snapshot &s, const Alerts &alerts);
+// Puts the end of the previous drive on the power graph (tenths of kW, -32768 = gap), ending
+// just before now, with a short break between it and the live values. Call once after ui_init.
+void ui_preload(const int16_t *tenthsKw, int n);
 void ui_goto(int page);
 int ui_page();
 bool ui_charging();        // true while the Charging screen replaces the Glance screen

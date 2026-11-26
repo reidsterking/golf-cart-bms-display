@@ -12,6 +12,26 @@ One Bluetooth module (advertises as `GC2RB<number>`) serves both batteries.
 | Bluetooth link to the module | Working. Uses the Arduino core's Bluetooth stack (Bluedroid); the module ignores NimBLE. Sends only read requests. |
 | Decoding battery readings | Working for both batteries (serial, volts, amps, SOC, temperature, capacity). See `docs/PROTOCOL.md`. Alert thresholds are still placeholders. |
 
+## Driving history (microSD)
+
+Put a FAT32 microSD card in the board. Every power-up writes its own file in `/bms` on the card,
+one 40 byte record every 2 s while driving, every 10 s while charging and every 30 s when idle,
+flushed as it goes, so a power cut loses a couple of seconds at most. At boot the Power page is
+pre-filled with the end of the previous drive, with a gap where the display was off. A missing or
+failing card raises an info alert. Demo builds never touch the card.
+
+Read it on the Mac:
+
+```
+python3 tools/bms_log.py "/Volumes/<card name>/bms" --csv drive.csv
+```
+
+The record layout is in `src/history_core.h`. It already has fields for GPS position, speed and a
+real clock, which stay empty until a GPS module is added (time is seconds since boot until then).
+The card uses the hardware SPI bus, so the touch controller is read in software (`src/touch.cpp`).
+Memory is tight with Bluetooth running: the SD driver costs about 22 KB of the ESP32's heap and the
+board prints its free heap every 30 s on serial.
+
 ## Environments
 
 ```bash

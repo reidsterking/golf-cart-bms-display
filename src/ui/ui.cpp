@@ -52,7 +52,8 @@ struct Charging {
 
 lv_obj_t *pages[NPAGES], *pageDot[NPAGES];
 lv_obj_t *titleLbl, *bleIcon, *bleText, *chip, *chipLabel;
-lv_obj_t *chart, *pwrBig, *pwrSub;
+lv_obj_t *chart, *pwrBig, *pwrSub, *pwrCap;
+int preloadLeft = 0;  // updates until the preloaded history has scrolled off the graph
 lv_chart_series_t *series;
 lv_obj_t *alertRow[MAX_ALERT_ROWS], *alertStripe[MAX_ALERT_ROWS], *alertText[MAX_ALERT_ROWS];
 lv_obj_t *alertEmpty;
@@ -307,8 +308,9 @@ void buildCharging(lv_obj_t *page) {
 void buildPower(lv_obj_t *page) {
   pwrBig = lbl(page, 12, 6, F_XL, TXT, "--");
   pwrSub = lbl(page, 12, 40, F_XS, MUTED, "");
-  lv_obj_t *cap = lbl(page, 0, 0, F_XS, MUTED, "LAST 5 MIN");
-  lv_obj_align(cap, LV_ALIGN_TOP_RIGHT, -12, 10);
+  pwrCap = lbl(page, 0, 0, F_XS, MUTED, "LAST 5 MIN");
+  lv_obj_set_style_text_align(pwrCap, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_align(pwrCap, LV_ALIGN_TOP_RIGHT, -12, 10);
 
   chart = lv_chart_create(page);
   lv_obj_set_pos(chart, 6, 58);
@@ -409,6 +411,22 @@ void ui_init() {
   showMode();
   showPage(PAGE_OVERVIEW);
   lv_timer_create(onFlashTimer, 500, NULL);
+}
+
+void ui_preload(const int16_t *tenthsKw, int n) {
+  const int16_t NONE = -32768;
+  const int GAP = 3;  // a visible break between the old drive and now
+  if (n <= 0 || n > HIST - GAP) return;
+  lv_chart_set_all_value(chart, series, LV_CHART_POINT_NONE);
+  histCount = 0;
+  for (int k = 0; k < HIST; k++) {
+    int16_t v = NONE;
+    if (k >= HIST - GAP - n && k < HIST - GAP) v = tenthsKw[k - (HIST - GAP - n)];
+    hist[histCount++] = v;
+    lv_chart_set_next_value(chart, series, v == NONE ? LV_CHART_POINT_NONE : v);
+  }
+  preloadLeft = HIST;
+  lv_label_set_text(pwrCap, "LAST 5 MIN\nGAP = POWER OFF");
 }
 
 void ui_goto(int page) { showPage(page); }
@@ -556,6 +574,7 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     for (int i = 1; i < HIST; i++) hist[i - 1] = hist[i];
     hist[HIST - 1] = sample;
   }
+  if (preloadLeft > 0 && --preloadLeft == 0) lv_label_set_text(pwrCap, "LAST 5 MIN");
   int peak = 0;
   for (int i = 0; i < histCount; i++) if (hist[i] != NONE && hist[i] > peak) peak = hist[i];
   if (validN == 0) {

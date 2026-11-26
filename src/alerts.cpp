@@ -12,7 +12,8 @@ const uint32_t SHOW_AFTER_MS = 5000;   // condition must hold this long to appea
 const uint32_t CLEAR_AFTER_MS = 10000;  // and be gone this long to disappear
 
 // M_LINK is about the single Bluetooth module, so it only uses battery slot 0.
-enum Metric { M_SOC, M_HOT, M_COLD_CHARGE, M_CURRENT, M_FULL, M_NODATA, M_LINK, M_COUNT };
+// M_SD is also about one thing (the history card), so it only uses slot 0.
+enum Metric { M_SOC, M_HOT, M_COLD_CHARGE, M_CURRENT, M_FULL, M_NODATA, M_LINK, M_SD, M_COUNT };
 
 // Levels: 0 none, 1 info, 2 warn, 3 critical
 struct Slot {
@@ -26,6 +27,7 @@ uint8_t candidate(int m, const Snapshot &s, int i) {
   const Battery &b = s.b[i];
   bool anyValid = s.b[0].valid || s.b[1].valid;
   if (m == M_LINK) return (i == 0 && (!s.linked || !anyValid)) ? 2 : 0;
+  if (m == M_SD) return (i == 0 && s.sdState == 2) ? 1 : 0;  // info only, tap to mute
   if (m == M_NODATA) return (s.linked && anyValid && !b.valid) ? 2 : 0;
   if (!b.valid) return 0;
   switch (m) {
@@ -56,6 +58,7 @@ void describe(int m, int i, uint8_t level, const Snapshot &s, char *out, size_t 
     case M_LINK:
       snprintf(out, n, "%s", s.linked ? "Module linked, no readings yet" : "Bluetooth module not found");
       break;
+    case M_SD: snprintf(out, n, "SD card problem, history not saving"); break;
   }
 }
 }  // namespace

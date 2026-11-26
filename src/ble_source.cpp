@@ -157,7 +157,25 @@ bool isModule(BLEAdvertisedDevice &d) {
   return m.size() >= 2 && (uint8_t)m[0] == 0xFF && (uint8_t)m[1] == 0xFF;
 }
 
-bool connectModule(BLEAdvertisedDevice &d) {
+// The scan must not keep the devices it sees: in a busy place that used enough memory to
+// starve Bluetooth itself. With "want duplicates" on, the stack hands each advertisement to
+// this callback and frees it afterwards, so only the module's address is kept.
+BLEAddress foundAddr("00:00:00:00:00:00");
+esp_ble_addr_type_t foundType = BLE_ADDR_TYPE_PUBLIC;
+volatile bool found = false;
+
+class ScanCb : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice d) override {
+    if (found || !isModule(d)) return;
+    foundAddr = d.getAddress();
+    foundType = d.getAddressType();
+    found = true;
+    BLEDevice::getScan()->stop();
+  }
+};
+ScanCb scanCb;
+
+bool connectModule(BLEAddress address, esp_ble_addr_type_t type) {
   if (client) {
     delete client;
     client = nullptr;
@@ -165,7 +183,7 @@ bool connectModule(BLEAdvertisedDevice &d) {
   }
   BLEClient *c = BLEDevice::createClient();
   c->setClientCallbacks(&linkCb);
-  if (!c->connect(&d)) {
+  if (!c->connect(address, type)) {
     delete c;
     return false;
   }
@@ -184,7 +202,7 @@ bool connectModule(BLEAdvertisedDevice &d) {
   linkedFlag = true;
 
   // No usable name is advertised, so label the module with the tail of its address.
-  std::string addr = d.getAddress().toString();
+  std::string addr = address.toString();
   char label[16];
   snprintf(label, sizeof label, "GC2RB %s", addr.size() >= 8 ? addr.substr(addr.size() - 8).c_str() : "");
   for (char *p = label; *p; p++)
@@ -199,6 +217,7 @@ bool connectModule(BLEAdvertisedDevice &d) {
 void bleTask(void *) {
   BLEDevice::init("cart-display");
   BLEScan *scan = BLEDevice::getScan();
+  scan->setAdvertisedDeviceCallbacks(&scanCb, true);
   scan->setActiveScan(true);
 
   uint32_t lastPoll = 0;
@@ -207,15 +226,10 @@ void bleTask(void *) {
     if (client && !client->isConnected()) linkedFlag = false;
     if (!linkedFlag) {
       pinged = false;
-      BLEScanResults res = scan->start(4, false);
-      for (int j = 0; j < res.getCount(); j++) {
-        BLEAdvertisedDevice d = res.getDevice(j);
-        if (isModule(d) && connectModule(d)) {
-          lastPoll = millis() - POLL_MS;  // poll right after the first ping
-          break;
-        }
-      }
+      found = false;
+      scan->start(4, false);
       scan->clearResults();
+      if (found && connectModule(foundAddr, foundType)) lastPoll = millis() - POLL_MS;  // poll right after the first ping
     } else {
       if (!pinged) {
         vTaskDelay(pdMS_TO_TICKS(5000));  // the app waits about 5 s after subscribing

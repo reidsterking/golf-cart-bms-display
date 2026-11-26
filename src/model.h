@@ -21,6 +21,7 @@ struct Snapshot {
   bool linked = false;     // Bluetooth connection to the module is up
   char module[16] = {0};   // module name, e.g. "GC2RB48300087"
   bool demo = false;       // true only for the simulator build
+  uint8_t sdState = 0;     // history card: 0 not used, 1 saving, 2 problem (no card or write failed)
 };
 
 enum Severity : uint8_t { SEV_INFO = 0, SEV_WARN = 1, SEV_CRIT = 2 };
