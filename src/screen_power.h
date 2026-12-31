@@ -17,9 +17,8 @@ const uint32_t SP_IDLE_OFF_MS = 5UL * 1000;      // minimal power for this long 
 const uint32_t SP_TOUCH_HOLD_MS = 30UL * 1000;   // after a touch, a new warning, or power-up
 const uint32_t SP_CHARGE_OFF_MS = 180UL * 1000;  // after plugging in the charger
 
-// Warnings that wake the screen: battery warnings and criticals. Info alerts (like "full")
-// and the link alerts (module not found, no readings) never wake it.
-const int SP_MAX_WAKE_ALERT_ID = 9;
+// Alerts with `wake` set (battery warnings and criticals) switch the screen on. Info alerts
+// and the display's own problems (link, card, memory) never do.
 
 void screen_power_init(uint32_t nowMs);
 // Call every loop. `charging` is the UI's charging state, `touched` is true while a finger is

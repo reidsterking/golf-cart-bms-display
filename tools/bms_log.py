@@ -45,14 +45,14 @@ def read_session(path):
         volts = struct.unpack_from("<HH", r, 8)
         amps = struct.unpack_from("<hh", r, 12)
         soc = struct.unpack_from("<HH", r, 16)
-        temp = struct.unpack_from("<bb", r, 20)
+        temp = [None if t == -128 else t for t in struct.unpack_from("<bb", r, 20)]  # -128 = no reading
         flags, sats = r[22], r[23]
         lat, lon = struct.unpack_from("<ii", r, 24)
         speed, heading = struct.unpack_from("<HH", r, 32)
         recs.append(dict(
             session=session, t=t / 1000.0, epoch=epoch, flags=flags, sats=sats,
             v=[volts[i] / 100.0 for i in range(2)], a=[amps[i] / 10.0 for i in range(2)],
-            soc=[soc[i] / 10.0 for i in range(2)], temp=list(temp),
+            soc=[soc[i] / 10.0 for i in range(2)], temp=temp,
             valid=[bool(flags & 1), bool(flags & 2)], charging=bool(flags & 8),
             lat=lat / 1e6 if flags & 16 else None, lon=lon / 1e6 if flags & 16 else None,
             speed_kmh=speed / 10.0 if flags & 16 else None, heading=heading / 10.0 if flags & 16 else None))
@@ -88,7 +88,7 @@ def drives(recs):
         amps = sum(r["a"][i] for i in range(2) if r["valid"][i])
         volts = sum(r["v"][i] for i in range(2) if r["valid"][i]) / sum(r["valid"])
         soc = sum(r["soc"][i] for i in range(2) if r["valid"][i]) / sum(r["valid"])
-        temp = max(r["temp"][i] for i in range(2) if r["valid"][i])
+        temp = max((r["temp"][i] for i in range(2) if r["valid"][i] and r["temp"][i] is not None), default=-100)
         w = watts(r)
         active = amps >= DRIVE_ACTIVE_A and not r["charging"]
         dt = (r["t"] - prev["t"]) if prev and r["t"] > prev["t"] else 0
@@ -141,7 +141,7 @@ def summarize(session, recs, bad):
     for r in recs:
         peak = max(peak, watts(r))
     socs = [sum(r["soc"][i] for i in range(2) if r["valid"][i]) / max(1, sum(r["valid"])) for r in recs]
-    temps = [max(r["temp"][i] for i in range(2) if r["valid"][i]) for r in recs if any(r["valid"])]
+    temps = [r["temp"][i] for r in recs for i in range(2) if r["valid"][i] and r["temp"][i] is not None]
     first_epoch = next((r["epoch"] for r in recs if r["epoch"]), 0)
     when = datetime.fromtimestamp(first_epoch, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if first_epoch else "time unknown"
     return dict(session=session, when=when, minutes=(recs[-1]["t"] - recs[0]["t"]) / 60.0, records=len(recs), bad=bad,
@@ -185,7 +185,7 @@ def main():
             print(f"           drive {k}: {(d['last_active'] - d['start']) / 60:.1f} min, {d['wh']:.0f} Wh, "
                   f"SOC {d['soc_start']:.1f}>{d['soc_end']:.1f}, peak {d['peak_w'] / 1000:.2f} kW, "
                   f"{share:.0f}% of energy above 3 kW, sag {d['sag_v']:.2f} V at {d['sag_a']:.0f} A, "
-                  f"hottest {d['max_temp']} C")
+                  + (f"hottest {d['max_temp']} C" if d['max_temp'] > -100 else "no temperature"))
         if writer:
             for r in recs:
                 writer.writerow([r["session"], r["t"], r["epoch"] or "", int(r["charging"]),

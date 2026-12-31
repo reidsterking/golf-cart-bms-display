@@ -26,6 +26,8 @@ static File logFile;
 static uint32_t lastLog = 0;
 static bool haveLast = false;
 static uint32_t written = 0;
+static bool cardLow = false;
+static const uint64_t LOW_SPACE_BYTES = 200ULL * 1024 * 1024;
 
 static void fileName(uint32_t n, char *out, size_t sz) { snprintf(out, sz, "%s/S%07lu.BIN", DIR_NAME, (unsigned long)n); }
 
@@ -165,6 +167,8 @@ static void writerTask(void *) {
     if (!mounted && millis() - lastTry >= RETRY_MS) {
       lastTry = millis();
       if (mountCard()) {
+        uint64_t total = SD.totalBytes(), used = SD.usedBytes();
+        cardLow = total > used && total - used < LOW_SPACE_BYTES;
         session = highestSession() + 1;
         if (openNewFile()) {
           mounted = true;
@@ -189,6 +193,7 @@ void history_begin() {
     uint32_t top = highestSession();
     heapMark("scanned");
     uint64_t total = SD.totalBytes(), used = SD.usedBytes();
+    cardLow = total > used && total - used < LOW_SPACE_BYTES;
     Serial.printf("history: card %llu MB, %llu MB used, newest session %lu\n", total / 1048576ULL, used / 1048576ULL,
                   (unsigned long)top);
     // Look back for the most recent drive that has something to show.
@@ -252,3 +257,4 @@ void history_log(const Snapshot &s, bool charging, uint32_t nowMs) {
 void history_drive(DriveSummary &out) { drive_summary(tracker, out); }
 
 uint8_t history_state() { return state; }
+bool history_card_low() { return cardLow; }

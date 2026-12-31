@@ -8,7 +8,7 @@ uint32_t lastChargeStart = 0; // when the charger was last plugged in
 uint32_t aboveSince = 0;
 bool above = false;
 bool prevCharging = false;
-uint16_t prevWarn = 0;  // bit per alert id that is a wake-worthy warning right now
+uint64_t prevWarn = 0;  // bit per alert id that is a wake-worthy warning right now
 bool isOn = true;
 const char *lastEvent = "boot";
 const char *reason = "boot";
@@ -63,9 +63,9 @@ bool screen_power_step(uint32_t now, const Snapshot &s, const Alerts &al, bool c
   prevCharging = charging;
 
   // A new warning or critical battery alert wakes the screen
-  uint16_t warnNow = 0;
+  uint64_t warnNow = 0;
   for (int i = 0; i < al.count; i++)
-    if (al.items[i].sev >= SEV_WARN && al.items[i].id <= SP_MAX_WAKE_ALERT_ID) warnNow |= (uint16_t)(1u << al.items[i].id);
+    if (al.items[i].sev >= SEV_WARN && al.items[i].wake && al.items[i].id < ALERT_IDS) warnNow |= (uint64_t)1 << al.items[i].id;
   if (warnNow & ~prevWarn) {
     lastAttention = now;
     lastEvent = "new alert";

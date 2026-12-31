@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <lvgl.h>
+#include <esp_system.h>
 #include "model.h"
 #include "ble_source.h"
 #include "sim_source.h"
@@ -53,6 +54,18 @@ static void readTouch(lv_indev_drv_t *, lv_indev_data_t *data) {
     data->state = LV_INDEV_STATE_PR;
   } else {
     data->state = LV_INDEV_STATE_REL;
+  }
+}
+
+// Why the chip restarted. A normal power up or a flash from the Mac is not a fault.
+static uint8_t bootFault() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_PANIC: return 1;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return 2;
+    case ESP_RST_BROWNOUT: return 3;
+    default: return 0;
   }
 }
 
@@ -112,6 +125,12 @@ void loop() {
     snap.sdState = history_state();
     history_log(snap, ui_charging(), now);
     history_drive(snap.drive);
+    snap.sdLow = history_card_low();
+    // Reported for the first minute only, so it clears and the screen can read ALL CLEAR again.
+    static bool bootNoticeDone = false;
+    if (now > 60000) bootNoticeDone = true;
+    snap.bootFault = bootNoticeDone ? 0 : bootFault();
+    snap.lowMemory = ESP.getFreeHeap() < 10000;
 #endif
     alerts_eval(snap, alerts, now);
     ui_update(snap, alerts);

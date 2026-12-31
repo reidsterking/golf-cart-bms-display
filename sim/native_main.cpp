@@ -51,10 +51,10 @@ int main(int argc, char **argv) {
   lv_disp_drv_register(&drv);
   ui_init();
 
-  const char *names[] = {"driving", "charging", "alarm", "offline", "realnow", "notfound", "charging_mid", "idle"};
+  const char *names[] = {"driving", "charging", "alarm", "offline", "realnow", "notfound", "charging_mid", "idle", "many"};
   const char *pages[] = {"overview", "power", "drive", "alerts"};
   uint32_t now = 1000;
-  for (int sc = 0; sc < 8; sc++) {
+  for (int sc = 0; sc < 9; sc++) {
     Snapshot s;
     sim_scenario(s, sc);
     Alerts al;

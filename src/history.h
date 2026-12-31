@@ -21,3 +21,4 @@ void history_log(const Snapshot &s, bool charging, uint32_t nowMs);
 // The drive in progress (once it has lasted a minute) or the last finished one, from the log.
 void history_drive(DriveSummary &out);
 uint8_t history_state();
+bool history_card_low();  // under 200 MB free, checked at power up

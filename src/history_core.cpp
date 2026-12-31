@@ -85,7 +85,7 @@ void hist_make(HistRec &r, const Snapshot &s, bool charging, uint32_t nowMs) {
     r.amps[i] = clampS16(b.amps * 10.0f);
     r.soc[i] = clampU16(b.soc * 10.0f);
     float t = b.tempC < -127 ? -127 : (b.tempC > 127 ? 127 : b.tempC);
-    r.tempC[i] = (int8_t)lroundf(t);
+    r.tempC[i] = b.tempsValid ? (int8_t)lroundf(t) : HIST_NO_TEMP;
   }
   if (s.linked) r.flags |= HF_LINKED;
   if (charging) r.flags |= HF_CHARGING;
@@ -156,7 +156,7 @@ float meanVolts(const HistRec &r) {
 float maxTemp(const HistRec &r) {
   float m = -100;
   for (int i = 0; i < 2; i++)
-    if ((r.flags & (i ? HF_VALID1 : HF_VALID0)) && r.tempC[i] > m) m = r.tempC[i];
+    if ((r.flags & (i ? HF_VALID1 : HF_VALID0)) && r.tempC[i] != HIST_NO_TEMP && r.tempC[i] > m) m = r.tempC[i];
   return m;
 }
 float totalAmps(const HistRec &r) {

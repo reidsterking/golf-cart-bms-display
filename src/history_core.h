@@ -11,6 +11,7 @@
 
 const int HIST_REC_SIZE = 40;
 const int HIST_HDR_SIZE = 16;
+const int8_t HIST_NO_TEMP = -128;  // no believable temperature in this record
 const int16_t HIST_NONE = -32768;  // a gap in a resampled power series
 
 // flags

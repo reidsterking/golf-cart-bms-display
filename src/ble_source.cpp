@@ -76,9 +76,49 @@ void sendPing() {
 
 bool plausible(float volts, float soc) { return volts > 20.0f && volts < 70.0f && soc >= 0.0f && soc <= 100.0f; }
 
+// Words 36..51 are the 16 cell voltages in mV. They are used only if their average looks like
+// a lithium iron phosphate cell, so a changed layout can not raise false cell alarms.
+void decodeCells(const uint8_t *d, Battery &b) {
+  float sum = 0, lo = 100, hi = -1;
+  for (int c = 0; c < 16; c++) {
+    float v = be16(d + (36 + c) * 2) / 1000.0f;
+    sum += v;
+    if (v < lo) { lo = v; b.cellMinNo = c + 1; }
+    if (v > hi) { hi = v; b.cellMaxNo = c + 1; }
+  }
+  float avg = sum / 16.0f;
+  b.cellsValid = avg > 2.0f && avg < 4.0f && hi < 5.0f;
+  b.cellMinV = lo;
+  b.cellMaxV = hi;
+}
+
+// Words 52..58 are temperatures in C. 52..55 are taken to be the cell sensors (UNVERIFIED;
+// one of 56..58 reads warmer and may be the electronics). Read as signed for below zero, which
+// is also UNVERIFIED. Returns false if none of the four is believable.
+bool decodeTemps(const uint8_t *d, Battery &b) {
+  float lo = 1000, hi = -1000;
+  for (int w = 52; w <= 55; w++) {
+    float t = s16(d + w * 2);
+    if (t < -40 || t > 110) continue;
+    if (t < lo) lo = t;
+    if (t > hi) hi = t;
+  }
+  if (hi < -40) return false;
+  b.tempC = hi;
+  b.tempMinC = lo;
+  return true;
+}
+
+void rejectBattery(uint8_t index, float volts, float soc) {
+  Serial.printf("battery %u reply rejected (volts=%.2f soc=%.1f)\n", index, volts, soc);
+  lock();
+  snap.b[index - 1].badData = true;
+  unlock();
+}
+
 // Battery block: 164 data bytes = 82 big-endian words. Field positions (word index):
 //   7 design capacity in mAh, 23 volts x0.01, 24 amps x0.1 (signed), 33 SOC x0.1,
-//   52 first temperature in C; the last 9 bytes are the ASCII serial number.
+//   36 sixteen cell voltages, 52 temperatures in C; the last 9 bytes are the ASCII serial number.
 // Sign of the current: the module reports a small negative value at idle and the app shows
 // charging as positive, so raw positive is treated as charging (UNVERIFIED while discharging).
 void decodeBattery(uint8_t index, const uint8_t *d, size_t n) {
@@ -86,14 +126,15 @@ void decodeBattery(uint8_t index, const uint8_t *d, size_t n) {
   float volts = be16(d + 23 * 2) / 100.0f;
   float soc = be16(d + 33 * 2) / 10.0f;
   if (!plausible(volts, soc)) {
-    Serial.printf("battery %u reply rejected (volts=%.2f soc=%.1f)\n", index, volts, soc);
+    rejectBattery(index, volts, soc);
     return;
   }
   Battery b;
+  b.tempsValid = decodeTemps(d, b);  // bad temperatures do not throw away volts, amps and charge
+  decodeCells(d, b);
   b.volts = volts;
   b.soc = soc;
   b.amps = -(s16(d + 24 * 2) / 10.0f);  // model: positive = discharging, negative = charging
-  b.tempC = (float)be16(d + 52 * 2);
   b.capacityAh = be16(d + 7 * 2) / 1000.0f;
   b.remainingAh = b.capacityAh * soc / 100.0f;
   for (size_t i = 0; i < 9 && i < sizeof(b.serial) - 1; i++) {
@@ -103,6 +144,10 @@ void decodeBattery(uint8_t index, const uint8_t *d, size_t n) {
   b.valid = true;
   Serial.printf("battery %u: serial=%s soc=%.1f%% volts=%.2f amps=%.1f temp=%.0fC cap=%.1fAh left=%.1fAh\n", index,
                 b.serial, b.soc, b.volts, b.amps, b.tempC, b.capacityAh, b.remainingAh);
+  if (b.cellsValid)
+    Serial.printf("  cells %u: low #%u %.3f V, high #%u %.3f V | temps %d %d %d %d %d %d %d\n", index, b.cellMinNo, b.cellMinV,
+                  b.cellMaxNo, b.cellMaxV, s16(d + 104), s16(d + 106), s16(d + 108), s16(d + 110), s16(d + 112), s16(d + 114),
+                  s16(d + 116));
   lock();
   snap.b[index - 1] = b;
   lastData[index - 1] = millis();
@@ -248,7 +293,10 @@ void bleTask(void *) {
     }
     lock();
     snap.linked = linkedFlag;
-    if (!linkedFlag) snap.b[0].valid = snap.b[1].valid = false;
+    if (!linkedFlag) {
+      snap.b[0].valid = snap.b[1].valid = false;
+      snap.b[0].badData = snap.b[1].badData = false;  // "connection lost" covers it
+    }
     unlock();
     vTaskDelay(pdMS_TO_TICKS(linkedFlag ? 100 : 500));
   }

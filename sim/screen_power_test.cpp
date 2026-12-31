@@ -74,6 +74,7 @@ int main() {
   warn.count = 1;
   warn.items[0].id = 0;  // battery 1 low charge
   warn.items[0].sev = SEV_WARN;
+  warn.items[0].wake = true;
   expect("new battery warning while off: wakes", run(2, idle, warn, false), true);
   expect("25 s later: still on", run(25, idle, warn, false), true);
   expect("same warning, 35 s: off, it does not re-wake", run(10, idle, warn, false), false);
@@ -81,16 +82,19 @@ int main() {
   info.count = 1;
   info.items[0].id = 8;  // "full, unplug"
   info.items[0].sev = SEV_INFO;
+  info.items[0].wake = false;
   expect("info alert (full): does not wake", run(5, idle, info, false), false);
   Alerts link;
   link.count = 1;
   link.items[0].id = 12;  // module not found
   link.items[0].sev = SEV_WARN;
+  link.items[0].wake = false;
   expect("module not found: does not wake", run(5, idle, link, false), false);
   Alerts crit;
   crit.count = 1;
   crit.items[0].id = 2;  // battery 1 hot, critical
   crit.items[0].sev = SEV_CRIT;
+  crit.items[0].wake = true;
   expect("critical overheating at night: wakes", run(2, idle, crit, false), true);
 
   // No readings must never count as activity

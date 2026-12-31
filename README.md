@@ -35,6 +35,34 @@ The card uses the hardware SPI bus, so the touch controller is read in software 
 Memory is tight with Bluetooth running: the SD driver costs about 22 KB of the ESP32's heap and the
 board prints its free heap every 30 s on serial.
 
+## Alerts
+
+The full list with a code for each is in [docs/ERRORS.md](docs/ERRORS.md). The rules and every limit are at the top of `src/alerts.cpp`. "Listed" limits are the ratings
+retailers publish for the Epoch 48V 30Ah GC2 (not checked against an Epoch datasheet). The rest
+are our own choices. Temperatures below are shown as on the screen.
+
+| Alert | Warning | Critical | Limit from |
+|---|---|---|---|
+| Charge level | under 20% | under 10% | ours |
+| Hot, driving or parked | over 122°F | over 140°F | critical listed |
+| Hot while charging | over 113°F | over 131°F | critical listed |
+| Cold, not charging | under 14°F | under -4°F | critical listed |
+| Too cold to charge (info, not charging) | under 32°F | | listed |
+| Charging when frozen | | under 32°F | listed |
+| Discharge current per battery | over 60 A for 30 s | over 100 A for 10 s | listed |
+| Charge current per battery | over 32 A | | listed 30 A |
+| Cell overvoltage | over 3.65 V | over 3.75 V | ours |
+| Cell low | under 2.80 V | under 2.50 V | ours |
+| Cells apart, at rest | over 0.10 V | over 0.30 V | ours |
+| Battery overvoltage | over 58.4 V | over 60 V | ours |
+| Battery undervoltage | under 44.8 V | under 42 V | ours |
+| Batteries' charge apart, at rest | over 10% | | ours |
+
+Also: battery full (info), no readings, unreadable data, module not found or connection lost,
+SD card problem or almost full, display restarted after a crash, freeze or power dip, and display
+low on memory. The module's own protection flags are not decoded, so a BMS cut-off or short
+circuit is not reported as such.
+
 ## Environments
 
 ```bash

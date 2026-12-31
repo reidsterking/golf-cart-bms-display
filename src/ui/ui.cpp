@@ -17,7 +17,7 @@ const int W = 320, H = 240;
 const int BAR_H = 28, DOT_H = 24, PAGE_Y = BAR_H, PAGE_H = H - BAR_H - DOT_H;
 const int HIST = 150;
 const int MAX_ALERT_ROWS = 6;
-const int MAX_IDS = 16;
+const int MAX_IDS = ALERT_IDS;
 const int NPAGES = 4;
 
 // Charging detection runs on the 2 s update rate: 3 updates in to switch to the
@@ -62,7 +62,7 @@ lv_obj_t *titleLbl, *bleIcon, *bleText, *chip, *chipLabel;
 lv_obj_t *chart, *pwrBig, *pwrSub, *pwrCap;
 int preloadLeft = 0;  // updates until the preloaded history has scrolled off the graph
 lv_chart_series_t *series;
-lv_obj_t *alertRow[MAX_ALERT_ROWS], *alertStripe[MAX_ALERT_ROWS], *alertText[MAX_ALERT_ROWS];
+lv_obj_t *alertRow[MAX_ALERT_ROWS], *alertStripe[MAX_ALERT_ROWS], *alertText[MAX_ALERT_ROWS], *alertCode[MAX_ALERT_ROWS];
 lv_obj_t *alertEmpty;
 int16_t hist[HIST];
 int histCount = 0;
@@ -379,7 +379,8 @@ void buildAlerts(lv_obj_t *page) {
     lv_obj_add_flag(alertRow[i], LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(alertRow[i], onAlertTap, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     alertStripe[i] = box(alertRow[i], 0, 0, 5, 27, WARN, 2);
-    alertText[i] = lbl(alertRow[i], 16, 5, F_SM, TXT, "");
+    alertCode[i] = lbl(alertRow[i], 11, 5, F_SM, MUTED, "");
+    alertText[i] = lbl(alertRow[i], 44, 5, F_SM, TXT, "");
     lv_obj_add_flag(alertRow[i], LV_OBJ_FLAG_HIDDEN);
   }
   alertEmpty = lbl(page, 0, 0, F_MD, GOOD, LV_SYMBOL_OK "  All systems normal");
@@ -493,7 +494,7 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     capWh += b.capacityAh * b.volts;
     remWh += b.remainingAh * b.volts;
     sumV += b.volts;
-    if (b.tempC > maxT) maxT = b.tempC;
+    if (b.tempsValid && b.tempC > maxT) maxT = b.tempC;
   }
   float socAll = capWh > 0 ? remWh / capWh * 100.0f : 0;
 
@@ -573,7 +574,8 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     lv_label_set_text(gl.amps, buf);
     snprintf(buf, sizeof buf, "%.1f V", sumV / validN);
     lv_label_set_text(gl.volts, buf);
-    snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(maxT));
+    if (maxT > -100) snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(maxT));
+    else snprintf(buf, sizeof buf, "--");
     lv_label_set_text(gl.temp, buf);
     setColor(gl.temp, tempColor(maxT));
   }
@@ -656,7 +658,8 @@ void ui_update(const Snapshot &s, const Alerts &al) {
       lv_label_set_text(dr.sag, "--");
       lv_label_set_text(dr.sagSub, "");
     }
-    snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(d.maxTempC));
+    if (d.maxTempC > -100) snprintf(buf, sizeof buf, "%.0f" DEG "F", cToF(d.maxTempC));
+    else snprintf(buf, sizeof buf, "--");
     lv_label_set_text(dr.temp, buf);
     setColor(dr.temp, tempColor(d.maxTempC));
   } else {
@@ -681,7 +684,9 @@ void ui_update(const Snapshot &s, const Alerts &al) {
     prevSev[i] = nowSev[i];
   }
 
-  shownCount = al.count < MAX_ALERT_ROWS ? al.count : MAX_ALERT_ROWS;
+  // More alerts than rows: the last row says how many are hidden (the most severe come first).
+  bool overflow = al.count > MAX_ALERT_ROWS;
+  shownCount = overflow ? MAX_ALERT_ROWS - 1 : al.count;
   int worst = -1;
   for (int i = 0; i < al.count; i++) if ((int)al.items[i].sev > worst) worst = al.items[i].sev;
   for (int i = 0; i < MAX_ALERT_ROWS; i++) {
@@ -690,7 +695,14 @@ void ui_update(const Snapshot &s, const Alerts &al) {
       shown[i].id = a.id < MAX_IDS ? a.id : 0;
       shown[i].sev = a.sev;
       lv_obj_set_style_bg_color(alertStripe[i], C(sevColor(a.sev)), 0);
+      lv_label_set_text(alertCode[i], a.code);
       lv_label_set_text(alertText[i], a.text);
+      lv_obj_clear_flag(alertRow[i], LV_OBJ_FLAG_HIDDEN);
+    } else if (overflow && i == shownCount) {
+      lv_obj_set_style_bg_color(alertStripe[i], C(MUTED), 0);
+      lv_obj_set_style_bg_color(alertRow[i], C(CARD), 0);
+      lv_label_set_text(alertCode[i], "");
+      lv_label_set_text_fmt(alertText[i], "+%d more alerts", al.count - shownCount);
       lv_obj_clear_flag(alertRow[i], LV_OBJ_FLAG_HIDDEN);
     } else {
       lv_obj_add_flag(alertRow[i], LV_OBJ_FLAG_HIDDEN);

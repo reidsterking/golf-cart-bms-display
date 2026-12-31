@@ -13,6 +13,13 @@ struct Battery {
   float tempC = 0;
   float remainingAh = 0;
   float capacityAh = 30;  // placeholder until read from the module
+  // tempC above is the hottest cell sensor; this is the coldest (127 = not reported separately).
+  float tempMinC = 127;
+  bool tempsValid = true;    // false: no believable temperature, so none is shown or judged
+  bool cellsValid = false;  // the four cell fields below are real readings
+  float cellMinV = 0, cellMaxV = 0;
+  uint8_t cellMinNo = 0, cellMaxNo = 0;  // 1 to 16
+  bool badData = false;     // the last reply for this battery made no sense and was dropped
 };
 
 // Summary of one drive, for the Drive page. Filled from the history log, never simulated.
@@ -36,6 +43,9 @@ struct Snapshot {
   bool demo = false;       // true only for the simulator build
   DriveSummary drive;      // from the history log; stays empty until a drive has been recorded
   uint8_t sdState = 0;     // history card: 0 not used, 1 saving, 2 problem (no card or write failed)
+  bool sdLow = false;      // history card is nearly full
+  bool lowMemory = false;  // the display is nearly out of free memory
+  uint8_t bootFault = 0;   // why the display last restarted: 0 normal, 1 crash, 2 froze, 3 power dip
 };
 
 enum Severity : uint8_t { SEV_INFO = 0, SEV_WARN = 1, SEV_CRIT = 2 };
@@ -43,11 +53,16 @@ enum Severity : uint8_t { SEV_INFO = 0, SEV_WARN = 1, SEV_CRIT = 2 };
 struct Alert {
   uint8_t id;  // stable per condition and battery, so the UI can track it
   Severity sev;
-  char text[56];
+  bool wake;    // worth switching the screen on for
+  char code[4];   // short error code shown beside the message, listed in docs/ERRORS.md
+  char text[40];  // one screen row
 };
 
+const int ALERT_IDS = 64;         // ids are 0..63, so they fit a 64 bit mask
+const int ALERT_MAX_ITEMS = 24;
+
 struct Alerts {
-  Alert items[10];
+  Alert items[ALERT_MAX_ITEMS];
   int count = 0;
 };
 
@@ -57,3 +72,4 @@ inline float cToF(float c) { return c * 9.0f / 5.0f + 32.0f; }
 // Warnings must persist before they appear and stay a while before clearing,
 // so the dashboard does not flicker or nag.
 void alerts_eval(const Snapshot &s, Alerts &out, uint32_t nowMs);
+void alerts_reset();  // forgets all alert history (for tests and screenshots)

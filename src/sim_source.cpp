@@ -76,6 +76,19 @@ void sim_scenario(Snapshot &s, int id) {
       fill(s.b[1], SN2, 63, 0.2f, 23);
       demoDrive(s, false);
       break;
+    case 8:  // many alerts at once, to check the list and the "more" row
+      fill(s.b[0], SN1, 8, 110.0f, 62);
+      fill(s.b[1], SN2, 17, 95.0f, 52);
+      for (int i = 0; i < 2; i++) {
+        Battery &b = s.b[i];
+        b.cellsValid = true;
+        b.cellMinV = i ? 2.75f : 2.41f;
+        b.cellMaxV = 3.31f;
+        b.cellMinNo = i ? 12 : 16;
+        b.cellMaxNo = 2;
+      }
+      s.sdState = 2;
+      break;
   }
 }
 
